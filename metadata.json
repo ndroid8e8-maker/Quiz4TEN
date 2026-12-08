@@ -1,0 +1,6 @@
+{
+  "name": "MODQuest",
+  "description": "Modern CBSE Class 10 multi-subject quiz app integrated with Google Sheets and Google Apps Script.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,37 @@
+<resources>
+    <string name="app_name">MODQuest</string>
+    <string name="app_tagline">CBSE Class 10 Multi-Subject Quiz</string>
+    <string name="badge_cbse">CBSE CLASS 10</string>
+    <string name="nav_quiz">Quiz</string>
+    <string name="nav_leaderboard">Leaderboard</string>
+    <string name="nav_sheet_sync">Sheet Sync</string>
+
+    <string name="label_student_name">Student Name</string>
+    <string name="placeholder_student_name">Enter your full name</string>
+    <string name="label_select_subject">Choose Your Subject</string>
+    <string name="loading_subjects">Fetching subjects from Google Sheets…</string>
+    <string name="loading_questions">Shuffling 25 random questions…</string>
+    <string name="saving_result">Saving your score to Results sheet…</string>
+
+    <string name="action_start_quiz">Start Super Quiz</string>
+    <string name="action_previous">Previous</string>
+    <string name="action_next">Next</string>
+    <string name="action_finish">Finish Quiz</string>
+    <string name="action_play_again">Play Again</string>
+    <string name="action_retry_subject">Retry Subject</string>
+    <string name="action_try_again">Try Again</string>
+    <string name="action_open_live_web">Open Live Web App</string>
+    <string name="action_backend_setup">Sheets API Setup</string>
+    <string name="action_copy_code_gs">Copy Upgraded Code.gs</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="action_retry_save">Retry Cloud Save</string>
+    <string name="action_review_answers">Review All Answers</string>
+    <string name="action_hide_review">Hide Answer Review</string>
+
+    <string name="rules_strip">25 Questions • Locked Answers • Instant Feedback</string>
+    <string name="feedback_correct">Correct! Well done!</string>
+    <string name="exit_quiz_title">Leave current quiz?</string>
+    <string name="exit_quiz_body">Your current progress will not be saved to the Results sheet.</string>
+    <string name="action_leave">Leave</string>
+    <string name="action_stay">Keep Going</string>
+</resources>
