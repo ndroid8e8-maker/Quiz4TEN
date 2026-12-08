@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/app_icon_modquest_1796701922841"
+        android:drawable="@drawable/img_modquest_logo_mark"
         android:gravity="center" />
 </layer-list>

@@ -1,0 +1,187 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Registered MODQuest student profile with mobile number and live points balance.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Student display name (2-30 characters)."
+        },
+        "mobileNumber": {
+          "type": "string",
+          "description": "Registered mobile number (10-15 digits with optional leading +)."
+        },
+        "points": {
+          "type": "integer",
+          "description": "Current available point balance."
+        },
+        "totalEarnedPoints": {
+          "type": "integer",
+          "description": "Cumulative points earned from correct quiz answers."
+        },
+        "totalSpentPoints": {
+          "type": "integer",
+          "description": "Cumulative points spent on PDF uploads and question submissions."
+        },
+        "quizzesCompleted": {
+          "type": "integer",
+          "description": "Total number of quizzes completed by the student."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() upon registration."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated via FieldValue.serverTimestamp() on profile or balance changes."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "mobileNumber",
+        "points",
+        "totalEarnedPoints",
+        "totalSpentPoints",
+        "quizzesCompleted",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PointTransaction": {
+      "title": "PointTransaction",
+      "description": "Immutable ledger record for every point earn or spend event.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["EARN_QUIZ", "SPEND_PDF_UPLOAD", "SPEND_ADD_QUESTION"],
+          "description": "Category of point transaction."
+        },
+        "amount": {
+          "type": "integer",
+          "description": "Signed point delta (+0..25 for quiz, -100 for PDF upload, -10 for adding a question)."
+        },
+        "balanceAfter": {
+          "type": "integer",
+          "description": "User point balance immediately after this transaction."
+        },
+        "description": {
+          "type": "string",
+          "description": "Human-readable summary of the transaction."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "type",
+        "amount",
+        "balanceAfter",
+        "description",
+        "createdAt"
+      ]
+    },
+    "SubmittedQuestion": {
+      "title": "SubmittedQuestion",
+      "description": "User-contributed quiz question paid for with 10 points.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "subject": {
+          "type": "string",
+          "description": "Target quiz subject tab name."
+        },
+        "question": {
+          "type": "string",
+          "description": "Multiple-choice question prompt."
+        },
+        "optionA": {
+          "type": "string",
+          "description": "First answer choice."
+        },
+        "optionB": {
+          "type": "string",
+          "description": "Second answer choice."
+        },
+        "optionC": {
+          "type": "string",
+          "description": "Third answer choice."
+        },
+        "optionD": {
+          "type": "string",
+          "description": "Fourth answer choice."
+        },
+        "correctAnswer": {
+          "type": "string",
+          "description": "Exact text of the correct answer option."
+        },
+        "syncedToSheet": {
+          "type": "boolean",
+          "description": "Whether this question has synced to the Google Sheet."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "subject",
+        "question",
+        "optionA",
+        "optionB",
+        "optionC",
+        "optionD",
+        "correctAnswer",
+        "syncedToSheet",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private user registration profile (mobile number & points wallet) scoped strictly to the authenticated owner."
+    },
+    "/users/{userId}/pointTransactions/{transactionId}": {
+      "schema": {
+        "$ref": "#/entities/PointTransaction"
+      },
+      "description": "Immutable history of quiz point rewards and redemptions for the authenticated owner."
+    },
+    "/users/{userId}/submittedQuestions/{questionId}": {
+      "schema": {
+        "$ref": "#/entities/SubmittedQuestion"
+      },
+      "description": "User-submitted quiz questions created using 10 points."
+    }
+  }
+}

@@ -1,0 +1,163 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId == request.auth.uid && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 30 &&
+             data.mobileNumber is string && data.mobileNumber.size() >= 10 && data.mobileNumber.size() <= 16 &&
+             data.mobileNumber.matches('^\\+?[0-9]{10,15}$') &&
+             data.points is int && data.points >= 0 && data.points <= 1000000 &&
+             data.totalEarnedPoints is int && data.totalEarnedPoints >= 0 && data.totalEarnedPoints <= 1000000 &&
+             data.totalSpentPoints is int && data.totalSpentPoints >= 0 && data.totalSpentPoints <= 1000000 &&
+             data.quizzesCompleted is int && data.quizzesCompleted >= 0 && data.quizzesCompleted <= 100000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPointTransaction(data) {
+      return data.userId is string && data.userId == request.auth.uid && data.userId.size() <= 128 &&
+             data.type is string && data.type in ['EARN_QUIZ', 'SPEND_PDF_UPLOAD', 'SPEND_ADD_QUESTION'] &&
+             data.amount is int && data.amount >= -100 && data.amount <= 25 &&
+             ((data.type == 'EARN_QUIZ' && data.amount >= 0 && data.amount <= 25) ||
+              (data.type == 'SPEND_PDF_UPLOAD' && data.amount == -100) ||
+              (data.type == 'SPEND_ADD_QUESTION' && data.amount == -10)) &&
+             data.balanceAfter is int && data.balanceAfter >= 0 && data.balanceAfter <= 1000000 &&
+             data.description is string && data.description.size() >= 1 && data.description.size() <= 140 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidSubmittedQuestion(data) {
+      return data.userId is string && data.userId == request.auth.uid && data.userId.size() <= 128 &&
+             data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 60 &&
+             data.question is string && data.question.size() >= 5 && data.question.size() <= 400 &&
+             data.optionA is string && data.optionA.size() >= 1 && data.optionA.size() <= 150 &&
+             data.optionB is string && data.optionB.size() >= 1 && data.optionB.size() <= 150 &&
+             data.optionC is string && data.optionC.size() >= 1 && data.optionC.size() <= 150 &&
+             data.optionD is string && data.optionD.size() >= 1 && data.optionD.size() <= 150 &&
+             data.correctAnswer is string && data.correctAnswer.size() >= 1 && data.correctAnswer.size() <= 150 &&
+             data.correctAnswer in [data.optionA, data.optionB, data.optionC, data.optionD] &&
+             data.syncedToSheet is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // Private User Profile (contains PII: mobileNumber) — strictly owner-only, no collection listing
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'mobileNumber',
+                         'points', 'totalEarnedPoints', 'totalSpentPoints',
+                         'quizzesCompleted', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'mobileNumber',
+                         'points', 'totalEarnedPoints', 'totalSpentPoints',
+                         'quizzesCompleted', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().points == 0 &&
+                       incoming().totalEarnedPoints == 0 &&
+                       incoming().totalSpentPoints == 0 &&
+                       incoming().quizzesCompleted == 0;
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Action 1: Update display name or mobile number
+                         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'mobileNumber', 'updatedAt']) ||
+                         // Action 2: Earn 1 point per correct quiz answer (0..25 pts per quiz)
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['points', 'totalEarnedPoints', 'quizzesCompleted', 'updatedAt']) &&
+                           incoming().points >= existing().points &&
+                           incoming().points - existing().points <= 25 &&
+                           incoming().totalEarnedPoints - existing().totalEarnedPoints == incoming().points - existing().points &&
+                           incoming().quizzesCompleted == existing().quizzesCompleted + 1
+                         ) ||
+                         // Action 3: Spend 100 points (PDF upload) or 10 points (Add question)
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['points', 'totalSpentPoints', 'updatedAt']) &&
+                           existing().points - incoming().points in [10, 100] &&
+                           incoming().totalSpentPoints - existing().totalSpentPoints == existing().points - incoming().points
+                         )
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Immutable Point Transaction History
+      match /pointTransactions/{transactionId} {
+        allow get: if isOwner(userId) && isValidId(transactionId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(transactionId) &&
+                         incoming().keys().hasAll(['userId', 'type', 'amount', 'balanceAfter', 'description', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'type', 'amount', 'balanceAfter', 'description', 'createdAt']) &&
+                         isValidPointTransaction(incoming());
+
+        allow update, delete: if false;
+      }
+
+      // User-Submitted Quiz Questions (10 points each)
+      match /submittedQuestions/{questionId} {
+        allow get: if isOwner(userId) && isValidId(questionId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(questionId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'subject', 'question',
+                           'optionA', 'optionB', 'optionC', 'optionD',
+                           'correctAnswer', 'syncedToSheet', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'subject', 'question',
+                           'optionA', 'optionB', 'optionC', 'optionD',
+                           'correctAnswer', 'syncedToSheet', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidSubmittedQuestion(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(questionId) &&
+                         isValidSubmittedQuestion(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['syncedToSheet', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(questionId);
+      }
+    }
+  }
+}

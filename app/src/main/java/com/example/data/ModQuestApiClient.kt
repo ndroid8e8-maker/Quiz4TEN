@@ -13,11 +13,11 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
-import kotlin.random.Random
 
 data class SubjectsFetchResponse(
     val subjects: List<String>,
@@ -27,7 +27,15 @@ data class SubjectsFetchResponse(
 
 data class QuestionsFetchResponse(
     val questions: List<QuizQuestion>,
+    val updatedSeenKeys: List<String>,
+    val totalBankSize: Int,
     val source: ConnectionSource
+)
+
+data class DealtQuizQuestions(
+    val questions: List<QuizQuestion>,
+    val updatedSeenKeys: List<String>,
+    val totalBankSize: Int
 )
 
 data class ResultsFetchResponse(
@@ -37,6 +45,12 @@ data class ResultsFetchResponse(
 
 data class SaveResultResponse(
     val syncedToSheet: Boolean,
+    val message: String
+)
+
+data class CreateSheetResponse(
+    val syncedToSheet: Boolean,
+    val sheetName: String,
     val message: String
 )
 
@@ -126,26 +140,132 @@ class ModQuestApiClient(
     suspend fun fetchRandomQuestions(
         scriptUrl: String,
         sheetId: String,
-        subject: String
+        subject: String,
+        previouslySeenKeys: List<String> = emptyList(),
+        targetCount: Int = QUIZ_QUESTION_COUNT
     ): Result<QuestionsFetchResponse> = withContext(Dispatchers.IO) {
-        // 1. Primary: Apps Script JSON API (`?action=questions&subject=...`)
+        // 1. Try Apps Script JSON API (`?action=questions&subject=...&all=true`)
         val scriptResult = fetchQuestionsFromAppsScript(scriptUrl, subject)
-        if (scriptResult != null) {
-            return@withContext scriptResult.map {
-                QuestionsFetchResponse(it, ConnectionSource.APPS_SCRIPT_API)
-            }
+        val scriptQuestions = scriptResult?.getOrNull().orEmpty()
+
+        // 2. Also fetch full bank from public Google Sheet when Apps Script didn't respond
+        //    or returned a pre-sliced subset (<= 25) so non-repeating deck sees the ENTIRE pool.
+        val gvizResult = if (scriptQuestions.size <= QUIZ_QUESTION_COUNT) {
+            fetchQuestionsFromPublicSheet(sheetId, subject)
+        } else {
+            null
+        }
+        val gvizQuestions = gvizResult?.getOrNull().orEmpty()
+
+        val chosenBank: Pair<List<QuizQuestion>, ConnectionSource>? = when {
+            gvizQuestions.size > scriptQuestions.size -> gvizQuestions to ConnectionSource.PUBLIC_SHEET_READ
+            scriptQuestions.isNotEmpty() -> scriptQuestions to ConnectionSource.APPS_SCRIPT_API
+            gvizQuestions.isNotEmpty() -> gvizQuestions to ConnectionSource.PUBLIC_SHEET_READ
+            else -> null
         }
 
-        // 2. Fallback: Direct Google Sheet GViz JSON + Fisher-Yates shuffle
-        val gvizResult = fetchQuestionsFromPublicSheet(sheetId, subject)
-        if (gvizResult != null) {
-            return@withContext gvizResult.map {
-                QuestionsFetchResponse(it, ConnectionSource.PUBLIC_SHEET_READ)
-            }
+        if (chosenBank != null) {
+            val (bank, source) = chosenBank
+            val dealt = selectNonRepeatingQuestions(
+                allQuestions = bank,
+                previouslySeenKeys = previouslySeenKeys,
+                targetCount = targetCount
+            )
+            return@withContext Result.success(
+                QuestionsFetchResponse(
+                    questions = dealt.questions,
+                    updatedSeenKeys = dealt.updatedSeenKeys,
+                    totalBankSize = dealt.totalBankSize,
+                    source = source
+                )
+            )
         }
 
+        val err = scriptResult?.exceptionOrNull() ?: gvizResult?.exceptionOrNull()
         Result.failure(
-            IOException("Unable to load questions for \"$subject\". Check your internet connection or Apps Script deployment.")
+            err ?: IOException("Unable to load questions for \"$subject\". Check your internet connection.")
+        )
+    }
+
+    /**
+     * Non-repeating SecureRandom question deck:
+     * - Deduplicates questions in the bank.
+     * - Prioritizes unseen questions first (cryptographically shuffled).
+     * - Only after exhausting all unseen questions does it roll over to the oldest-seen
+     *   questions so consecutive attempts avoid repeats.
+     * - Also shuffles option order (A/B/C/D) for every question while keeping grading exact.
+     */
+    fun selectNonRepeatingQuestions(
+        allQuestions: List<QuizQuestion>,
+        previouslySeenKeys: List<String>,
+        targetCount: Int = QUIZ_QUESTION_COUNT
+    ): DealtQuizQuestions {
+        val random = SecureRandom()
+        val uniqueBank = LinkedHashMap<String, QuizQuestion>()
+        for (q in allQuestions) {
+            val key = q.dedupKey()
+            if (!uniqueBank.containsKey(key)) {
+                uniqueBank[key] = q
+            }
+        }
+        val dedupedList = uniqueBank.values.toList()
+        if (dedupedList.isEmpty()) {
+            return DealtQuizQuestions(emptyList(), emptyList(), 0)
+        }
+
+        val desired = targetCount.coerceAtMost(dedupedList.size)
+        val seenOrderIndex = previouslySeenKeys.withIndex().associate { it.value to it.index }
+        val seenSet = seenOrderIndex.keys
+
+        val unseen = dedupedList.filter { it.dedupKey() !in seenSet }
+        val seen = dedupedList.filter { it.dedupKey() in seenSet }
+
+        val shuffledUnseen = fisherYatesShuffle(unseen, random)
+        val selected = mutableListOf<QuizQuestion>()
+        val nextSeenHistory: List<String>
+
+        if (shuffledUnseen.size >= desired) {
+            selected.addAll(shuffledUnseen.take(desired))
+            val dealtKeys = selected.map { it.dedupKey() }
+            // Keep valid existing history + newly dealt keys
+            val validOldHistory = previouslySeenKeys.filter { uniqueBank.containsKey(it) }
+            nextSeenHistory = (validOldHistory + dealtKeys).distinct()
+        } else {
+            // Take every remaining unseen question first
+            selected.addAll(shuffledUnseen)
+            val remainingNeeded = desired - selected.size
+
+            // Fill remainder from oldest-seen questions first so the immediately previous quiz doesn't repeat
+            val oldestFirst = seen.sortedBy { seenOrderIndex[it.dedupKey()] ?: Int.MAX_VALUE }
+            // Split oldest half vs most-recent batch and shuffle within the oldest pool for freshness
+            val preferredOldPool = oldestFirst.take(
+                (remainingNeeded + 5).coerceAtMost(oldestFirst.size)
+            )
+            val shuffledOld = fisherYatesShuffle(preferredOldPool, random)
+            selected.addAll(shuffledOld.take(remainingNeeded))
+
+            if (selected.size < desired) {
+                val alreadyPicked = selected.map { it.dedupKey() }.toSet()
+                val leftover = fisherYatesShuffle(
+                    seen.filter { it.dedupKey() !in alreadyPicked },
+                    random
+                )
+                selected.addAll(leftover.take(desired - selected.size))
+            }
+
+            // Fresh cycle starts with just this newly dealt quiz
+            nextSeenHistory = selected.map { it.dedupKey() }
+        }
+
+        // Final shuffle of the dealt batch + per-question option shuffling (A/B/C/D)
+        val finalQuestions = fisherYatesShuffle(selected, random).mapIndexed { index, q ->
+            q.withShuffledOptions(random).copy(id = index + 1)
+        }
+
+        return DealtQuizQuestions(
+            questions = finalQuestions,
+            updatedSeenKeys = nextSeenHistory,
+            totalBankSize = dedupedList.size
         )
     }
 
@@ -230,6 +350,166 @@ class ModQuestApiClient(
             SaveResultResponse(
                 syncedToSheet = false,
                 message = "Saved on device (${err.message ?: "Offline"})"
+            )
+        }
+    }
+
+    /**
+     * Creates a dedicated tab named `username_subject` in the connected Google Sheet
+     * containing columns: [ID, Question, Option A, Option B, Option C, Option D, Correct Answer].
+     */
+    suspend fun createQuizSheet(
+        scriptUrl: String,
+        sheetName: String,
+        username: String,
+        subject: String,
+        questions: List<QuizQuestion>
+    ): CreateSheetResponse = withContext(Dispatchers.IO) {
+        val parsedUrl = scriptUrl.trim().toHttpUrlOrNull()
+            ?: return@withContext CreateSheetResponse(false, sheetName, "Invalid Apps Script URL")
+
+        val questionsArr = JSONArray()
+        questions.forEachIndexed { idx, q ->
+            val opts = q.options
+            questionsArr.put(
+                JSONObject().apply {
+                    put("id", idx + 1)
+                    put("question", q.question)
+                    put("optionA", opts.getOrElse(0) { "" })
+                    put("optionB", opts.getOrElse(1) { "" })
+                    put("optionC", opts.getOrElse(2) { "" })
+                    put("optionD", opts.getOrElse(3) { "" })
+                    put("correctAnswer", q.correctAnswer)
+                }
+            )
+        }
+
+        val payload = JSONObject().apply {
+            put("action", "createQuizSheet")
+            put("sheetName", sheetName)
+            put("username", username)
+            put("subject", subject)
+            put("questions", questionsArr)
+        }.toString()
+
+        val request = Request.Builder()
+            .url(parsedUrl)
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .header("Accept", "application/json, text/plain, */*")
+            .build()
+
+        runCatching {
+            httpClient.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty().trim()
+                if (looksLikeHtml(body)) {
+                    return@use CreateSheetResponse(
+                        syncedToSheet = false,
+                        sheetName = sheetName,
+                        message = "Quiz ready on device. Add the createQuizSheet handler to Apps Script doPost(e) to auto-create the \"$sheetName\" tab."
+                    )
+                }
+                if (response.isSuccessful && body.startsWith("{")) {
+                    val obj = JSONObject(body)
+                    val err = obj.optString("error", "")
+                    if (err.isNotBlank()) {
+                        return@use CreateSheetResponse(false, sheetName, "Google Sheet error: $err")
+                    }
+                    val ok = obj.optBoolean("success", true)
+                    val finalTab = obj.optString("sheetName", sheetName).ifBlank { sheetName }
+                    return@use CreateSheetResponse(
+                        syncedToSheet = ok,
+                        sheetName = finalTab,
+                        message = if (ok) {
+                            "Created Google Sheet tab \"$finalTab\" (${questions.size} questions)"
+                        } else {
+                            "Google Sheet did not confirm tab creation"
+                        }
+                    )
+                }
+                CreateSheetResponse(
+                    syncedToSheet = response.isSuccessful,
+                    sheetName = sheetName,
+                    message = if (response.isSuccessful) {
+                        "Created Google Sheet tab \"$sheetName\""
+                    } else {
+                        "Saved locally (HTTP ${response.code})"
+                    }
+                )
+            }
+        }.getOrElse { err ->
+            CreateSheetResponse(
+                syncedToSheet = false,
+                sheetName = sheetName,
+                message = "Saved on device (${err.message ?: "Offline"}). Will sync \"$sheetName\" in background."
+            )
+        }
+    }
+
+    /**
+     * Appends a single user-contributed question to a subject tab in Google Sheets via Apps Script.
+     */
+    suspend fun addQuestionToSheet(
+        scriptUrl: String,
+        subject: String,
+        question: String,
+        optionA: String,
+        optionB: String,
+        optionC: String,
+        optionD: String,
+        correctAnswer: String,
+        submittedBy: String
+    ): SaveResultResponse = withContext(Dispatchers.IO) {
+        val parsedUrl = scriptUrl.trim().toHttpUrlOrNull()
+            ?: return@withContext SaveResultResponse(false, "Invalid Apps Script URL")
+
+        val payload = JSONObject().apply {
+            put("action", "addQuestion")
+            put("subject", subject)
+            put("question", question)
+            put("optionA", optionA)
+            put("optionB", optionB)
+            put("optionC", optionC)
+            put("optionD", optionD)
+            put("correctAnswer", correctAnswer)
+            put("submittedBy", submittedBy)
+        }.toString()
+
+        val request = Request.Builder()
+            .url(parsedUrl)
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .header("Accept", "application/json, text/plain, */*")
+            .build()
+
+        runCatching {
+            httpClient.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty().trim()
+                if (looksLikeHtml(body)) {
+                    return@use SaveResultResponse(
+                        syncedToSheet = false,
+                        message = "Saved in Firebase. Add the addQuestion handler in Apps Script doPost(e) to append to Google Sheets."
+                    )
+                }
+                if (response.isSuccessful && body.startsWith("{")) {
+                    val obj = JSONObject(body)
+                    val err = obj.optString("error", "")
+                    if (err.isNotBlank()) {
+                        return@use SaveResultResponse(false, "Google Sheet error: $err")
+                    }
+                    val ok = obj.optBoolean("success", true)
+                    return@use SaveResultResponse(
+                        syncedToSheet = ok,
+                        message = if (ok) "Question added to \"$subject\" sheet" else "Sheet did not confirm save"
+                    )
+                }
+                SaveResultResponse(
+                    syncedToSheet = response.isSuccessful,
+                    message = if (response.isSuccessful) "Question synced to Google Sheet" else "HTTP ${response.code}"
+                )
+            }
+        }.getOrElse { err ->
+            SaveResultResponse(
+                syncedToSheet = false,
+                message = "Saved in Firebase (${err.message ?: "Offline"})"
             )
         }
     }
@@ -334,11 +614,14 @@ class ModQuestApiClient(
         val url = base.newBuilder()
             .addQueryParameter("action", "questions")
             .addQueryParameter("subject", subject)
+            .addQueryParameter("all", "true")
+            .addQueryParameter("_ts", System.currentTimeMillis().toString())
             .build()
         val request = Request.Builder()
             .url(url)
             .get()
             .header("Accept", "application/json")
+            .header("Cache-Control", "no-cache")
             .build()
 
         return runCatching {
@@ -416,15 +699,16 @@ class ModQuestApiClient(
                     )
                 }
 
-                if (validQuestions.size < QUIZ_QUESTION_COUNT) {
+                if (validQuestions.isEmpty()) {
                     return@use Result.failure(
                         IllegalStateException(
-                            "Need MINIMUM $QUIZ_QUESTION_COUNT questions in \"$subject\"! Found only ${validQuestions.size}."
+                            "No valid questions found in \"$subject\"."
                         )
                     )
                 }
 
-                Result.success(fisherYatesShuffle(validQuestions).take(QUIZ_QUESTION_COUNT))
+                // Return the FULL valid bank so non-repeating SecureRandom selection draws across all rows
+                Result.success(validQuestions)
             }
         }.getOrNull()
     }
@@ -605,10 +889,13 @@ class ModQuestApiClient(
         return null
     }
 
-    private fun <T> fisherYatesShuffle(input: List<T>): List<T> {
+    private fun <T> fisherYatesShuffle(
+        input: List<T>,
+        random: SecureRandom = SecureRandom()
+    ): List<T> {
         val copy = input.toMutableList()
         for (i in copy.lastIndex downTo 1) {
-            val j = Random.nextInt(i + 1)
+            val j = random.nextInt(i + 1)
             val tmp = copy[i]
             copy[i] = copy[j]
             copy[j] = tmp

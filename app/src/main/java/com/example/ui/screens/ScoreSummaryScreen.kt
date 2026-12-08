@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.RocketLaunch
+import androidx.compose.material.icons.filled.Stars
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -170,6 +171,36 @@ fun ScoreSummaryScreen(
                                     color = accentColor,
                                     fontWeight = FontWeight.SemiBold
                                 )
+                            }
+                        }
+
+                        // Points Earned Badge (+1 point per correct answer)
+                        if (summary.pointsEarned > 0 || !summary.pointsStatusMessage.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = QuizGoldAccent.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, QuizGoldAccent.copy(alpha = 0.55f)),
+                                modifier = Modifier.testTag("points_earned_badge")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Stars,
+                                        contentDescription = null,
+                                        tint = QuizGoldAccent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = summary.pointsStatusMessage
+                                            ?: "+${summary.pointsEarned} Points Earned!",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
                             }
                         }
 

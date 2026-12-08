@@ -30,4 +30,24 @@
     <string name="exit_quiz_body">Your current progress will not be saved to the Results sheet.</string>
     <string name="action_leave">Leave</string>
     <string name="action_stay">Keep Going</string>
+
+    <string name="action_pdf_quiz">PDF Quiz</string>
+    <string name="pdf_quiz_title">Create Quiz from PDF</string>
+    <string name="pdf_quiz_subtitle">Upload a PDF to generate MCQs &amp; save to a username_subject Google Sheet</string>
+    <string name="pdf_pick_prompt">Select a PDF document</string>
+    <string name="pdf_username_label">Username</string>
+    <string name="pdf_subject_label">Subject</string>
+    <string name="pdf_question_count_label">Number of Questions</string>
+    <string name="pdf_generate_action">Generate &amp; Save</string>
+    <string name="pdf_start_generated_quiz">Start Generated Quiz</string>
+
+    <string name="action_sign_in_google">Sign in with Google</string>
+    <string name="registration_title">Complete Registration</string>
+    <string name="registration_subtitle">Register your mobile number to earn &amp; redeem quiz points</string>
+    <string name="label_mobile_number">Mobile Number</string>
+    <string name="placeholder_mobile_number">e.g. +919876543210</string>
+    <string name="action_complete_registration">Register &amp; Start Earning</string>
+    <string name="add_question_title">Add Quiz Question</string>
+    <string name="add_question_subtitle">Spend 10 points to add your own MCQ</string>
+    <string name="action_add_question">Add Q</string>
 </resources>

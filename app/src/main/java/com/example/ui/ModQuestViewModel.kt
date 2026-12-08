@@ -1,10 +1,14 @@
 package com.example.ui
 
-import android.app.Application
-import androidx.lifecycle.AndroidViewModel
+import android.content.Context
+import android.net.Uri
+import android.util.Log
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.PdfQuizGenerator
 import com.example.data.ConnectionDiagnostic
 import com.example.data.ConnectionSource
+import com.example.data.CustomPdfQuiz
 import com.example.data.LeaderboardEntry
 import com.example.data.ModQuestApiClient
 import com.example.data.ModQuestConfig
@@ -12,8 +16,16 @@ import com.example.data.ModQuestPreferences
 import com.example.data.PerformanceStatus
 import com.example.data.QuizQuestion
 import com.example.data.QuizResultRecord
+import com.example.data.buildUserSubjectSheetName
 import com.example.data.performanceMessageFor
+import com.example.firebase.PointTransaction
+import com.example.firebase.SubmittedQuestion
+import com.example.firebase.UserPointsRepository
+import com.example.firebase.UserProfile
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,7 +33,9 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -31,9 +45,73 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
+private const val TAG = "ModQuestViewModel"
+
 enum class ModQuestTab {
     QUIZ,
     LEADERBOARD
+}
+
+sealed interface ProfileLoadState {
+    data object Loading : ProfileLoadState
+    data object Unregistered : ProfileLoadState
+    data class Registered(val profile: UserProfile) : ProfileLoadState
+    data class Error(val message: String) : ProfileLoadState
+}
+
+data class AddQuestionUiState(
+    val isOpen: Boolean = false,
+    val subjectInput: String = "",
+    val questionInput: String = "",
+    val optionA: String = "",
+    val optionB: String = "",
+    val optionC: String = "",
+    val optionD: String = "",
+    val correctIndex: Int = 0,
+    val isSubmitting: Boolean = false,
+    val errorMessage: String? = null,
+    val successMessage: String? = null
+) {
+    val canSubmit: Boolean
+        get() = !isSubmitting &&
+            subjectInput.trim().isNotEmpty() &&
+            questionInput.trim().length >= 5 &&
+            optionA.trim().isNotEmpty() &&
+            optionB.trim().isNotEmpty() &&
+            optionC.trim().isNotEmpty() &&
+            optionD.trim().isNotEmpty() &&
+            correctIndex in 0..3
+
+    val selectedCorrectAnswer: String
+        get() = listOf(optionA, optionB, optionC, optionD)
+            .getOrElse(correctIndex) { optionA }
+            .trim()
+}
+
+data class PdfQuizUiState(
+    val isOpen: Boolean = false,
+    val usernameInput: String = "",
+    val subjectInput: String = "",
+    val questionCount: Int = 15,
+    val selectedPdfUri: Uri? = null,
+    val selectedPdfName: String = "",
+    val selectedPdfSizeBytes: Long = -1L,
+    val isGenerating: Boolean = false,
+    val progressMessage: String = "",
+    val errorMessage: String? = null,
+    val generatedSheetName: String? = null,
+    val generatedQuestions: List<QuizQuestion> = emptyList(),
+    val sheetSyncSucceeded: Boolean = false,
+    val sheetStatusMessage: String? = null
+) {
+    val previewSheetName: String
+        get() = buildUserSubjectSheetName(usernameInput, subjectInput)
+
+    val canGenerate: Boolean
+        get() = !isGenerating &&
+            selectedPdfUri != null &&
+            usernameInput.trim().isNotEmpty() &&
+            subjectInput.trim().isNotEmpty()
 }
 
 sealed interface ModQuestStage {
@@ -62,6 +140,8 @@ sealed interface ModQuestStage {
         val tierMessage: String,
         val saveStatusMessage: String,
         val isRetryingSave: Boolean = false,
+        val pointsEarned: Int = 0,
+        val pointsStatusMessage: String? = null,
         val questions: List<QuizQuestion>,
         val answers: Map<Int, Int>
     ) : ModQuestStage
@@ -71,6 +151,13 @@ sealed interface ModQuestStage {
 
 data class ModQuestUiState(
     val config: ModQuestConfig = ModQuestConfig(),
+    val profileState: ProfileLoadState = ProfileLoadState.Loading,
+    val userProfile: UserProfile? = null,
+    val pointTransactions: List<PointTransaction> = emptyList(),
+    val submittedQuestions: List<SubmittedQuestion> = emptyList(),
+    val isWalletOpen: Boolean = false,
+    val isRegistering: Boolean = false,
+    val registrationError: String? = null,
     val studentNameInput: String = "",
     val selectedSubject: String = "",
     val subjects: List<String> = emptyList(),
@@ -83,8 +170,13 @@ data class ModQuestUiState(
     val leaderboardRankings: List<LeaderboardEntry> = emptyList(),
     val filteredResults: List<QuizResultRecord> = emptyList(),
     val diagnostic: ConnectionDiagnostic = ConnectionDiagnostic(),
-    val stage: ModQuestStage = ModQuestStage.Start
+    val stage: ModQuestStage = ModQuestStage.Start,
+    val pdfQuizState: PdfQuizUiState = PdfQuizUiState(),
+    val addQuestionState: AddQuestionUiState = AddQuestionUiState()
 ) {
+    val userPoints: Long
+        get() = userProfile?.points ?: 0L
+
     val canStartQuiz: Boolean
         get() = studentNameInput.trim().isNotEmpty() &&
             selectedSubject.isNotBlank() &&
@@ -96,26 +188,114 @@ data class ModQuestUiState(
             stage is ModQuestStage.ScoreSummary
 }
 
-class ModQuestViewModel(application: Application) : AndroidViewModel(application) {
+class ModQuestViewModel(
+    appContext: Context,
+    private val userId: String,
+    private val pointsRepository: UserPointsRepository
+) : ViewModel() {
 
-    private val preferences = ModQuestPreferences(application)
+    private val context: Context = appContext.applicationContext
+    private val preferences = ModQuestPreferences(context)
     private val apiClient = ModQuestApiClient()
+    private val pdfQuizGenerator = PdfQuizGenerator()
 
     private val internalState = MutableStateFlow(InternalState())
-    private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 6)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
 
     private var timerJob: Job? = null
     private var syncJob: Job? = null
+    private var pdfGenerationJob: Job? = null
+
+    private val profileStateFlow: StateFlow<ProfileLoadState> =
+        pointsRepository.observeUserProfile(userId)
+            .map<UserProfile?, ProfileLoadState> { profile ->
+                if (profile == null) ProfileLoadState.Unregistered
+                else ProfileLoadState.Registered(profile)
+            }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                emit(
+                    ProfileLoadState.Error(
+                        firestoreError?.localizedMessage
+                            ?: error.localizedMessage
+                            ?: "Unable to load your MODQuest profile."
+                    )
+                )
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = ProfileLoadState.Loading
+            )
+
+    private val transactionsFlow: StateFlow<List<PointTransaction>> =
+        pointsRepository.observePointTransactions(userId)
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                Log.w(TAG, "Failed observing point transactions", error)
+                emit(emptyList())
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = emptyList()
+            )
+
+    private val submittedQuestionsFlow: StateFlow<List<SubmittedQuestion>> =
+        pointsRepository.observeSubmittedQuestions(userId)
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                Log.w(TAG, "Failed observing submitted questions", error)
+                emit(emptyList())
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = emptyList()
+            )
 
     val uiState: StateFlow<ModQuestUiState> = combine(
         preferences.configFlow,
+        profileStateFlow,
+        transactionsFlow,
+        submittedQuestionsFlow,
         internalState
-    ) { config, internal ->
-        val effectiveName = if (internal.hasEditedName) {
-            internal.studentNameInput
-        } else {
-            config.savedStudentName
+    ) { config, profileState, transactions, submittedQuestions, internal ->
+        val profile = (profileState as? ProfileLoadState.Registered)?.profile
+        val effectiveName = when {
+            internal.hasEditedName -> internal.studentNameInput
+            !profile?.displayName.isNullOrBlank() -> profile!!.displayName
+            else -> config.savedStudentName
+        }
+
+        // Merge live Google Sheet tabs with locally generated PDF quizzes (`username_subject`)
+        // and any custom subjects from user-submitted questions
+        val mergedSubjects = buildList<String> {
+            val seenLower = mutableSetOf<String>()
+            internal.subjects.forEach { subj ->
+                if (seenLower.add(subj.trim().lowercase(Locale.US))) add(subj)
+            }
+            config.customQuizzes.forEach { custom ->
+                if (seenLower.add(custom.sheetName.trim().lowercase(Locale.US))) {
+                    add(custom.sheetName)
+                }
+            }
+            submittedQuestions.forEach { q ->
+                val subj = q.subject.trim()
+                if (subj.isNotEmpty() && seenLower.add(subj.lowercase(Locale.US))) {
+                    add(subj)
+                }
+            }
         }
 
         // Merge live sheet results with any unsynced local attempts so user's new scores show immediately
@@ -135,11 +315,18 @@ class ModQuestViewModel(application: Application) : AndroidViewModel(application
 
         ModQuestUiState(
             config = config,
+            profileState = profileState,
+            userProfile = profile,
+            pointTransactions = transactions,
+            submittedQuestions = submittedQuestions,
+            isWalletOpen = internal.isWalletOpen,
+            isRegistering = internal.isRegistering,
+            registrationError = internal.registrationError,
             studentNameInput = effectiveName,
             selectedSubject = internal.selectedSubject,
-            subjects = internal.subjects,
-            isLoadingSubjects = internal.isLoadingSubjects,
-            subjectLoadError = internal.subjectLoadError,
+            subjects = mergedSubjects,
+            isLoadingSubjects = internal.isLoadingSubjects && mergedSubjects.isEmpty(),
+            subjectLoadError = if (mergedSubjects.isEmpty()) internal.subjectLoadError else null,
             sheetResults = mergedResults,
             isLoadingResults = internal.isLoadingResults,
             resultsError = internal.resultsError,
@@ -147,7 +334,9 @@ class ModQuestViewModel(application: Application) : AndroidViewModel(application
             leaderboardRankings = rankings,
             filteredResults = filtered,
             diagnostic = internal.diagnostic,
-            stage = internal.stage
+            stage = internal.stage,
+            pdfQuizState = internal.pdfQuizState,
+            addQuestionState = internal.addQuestionState
         )
     }.stateIn(
         scope = viewModelScope,
@@ -163,13 +352,49 @@ class ModQuestViewModel(application: Application) : AndroidViewModel(application
         super.onCleared()
         timerJob?.cancel()
         syncJob?.cancel()
+        pdfGenerationJob?.cancel()
     }
 
-    /**
-     * Silently syncs Google Sheet data in the background:
-     * 1. Flushes any previously queued offline quiz submissions to the Results sheet.
-     * 2. Fetches fresh subject tabs and live Results rankings.
-     */
+    // --- Registration & Wallet Actions ---
+
+    fun registerUserProfile(displayName: String, mobileNumber: String) {
+        if (internalState.value.isRegistering) return
+        viewModelScope.launch {
+            internalState.update { it.copy(isRegistering = true, registrationError = null) }
+            val result = pointsRepository.registerUser(displayName, mobileNumber)
+            result.onSuccess {
+                val cleanName = displayName.trim().take(30)
+                preferences.saveStudentName(cleanName)
+                internalState.update {
+                    it.copy(
+                        isRegistering = false,
+                        registrationError = null,
+                        studentNameInput = cleanName,
+                        hasEditedName = false
+                    )
+                }
+                _snackbarEvents.tryEmit("Registration complete! Earn +1 point for every correct answer.")
+            }.onFailure { err ->
+                internalState.update {
+                    it.copy(
+                        isRegistering = false,
+                        registrationError = err.localizedMessage ?: "Registration failed. Please try again."
+                    )
+                }
+            }
+        }
+    }
+
+    fun openWallet() {
+        internalState.update { it.copy(isWalletOpen = true) }
+    }
+
+    fun closeWallet() {
+        internalState.update { it.copy(isWalletOpen = false) }
+    }
+
+    // --- Background Google Sheets Sync ---
+
     fun syncSheetInBackground(
         showToast: Boolean = false,
         skipPendingTimestampMs: Long? = null
@@ -192,8 +417,10 @@ class ModQuestViewModel(application: Application) : AndroidViewModel(application
 
             val cfg = preferences.getConfig()
 
-            // Background flush for any pending local quiz results
+            // Background flush for pending local quiz results, custom PDF tabs, and user-added questions
             flushPendingLocalResults(cfg, skipPendingTimestampMs)
+            flushPendingCustomQuizzes(cfg)
+            flushPendingSubmittedQuestions(cfg)
 
             val subjectsRes = apiClient.fetchSubjects(cfg.scriptUrl, cfg.sheetId)
             val resultsRes = apiClient.fetchSheetResults(cfg.scriptUrl, cfg.sheetId)
@@ -218,7 +445,11 @@ class ModQuestViewModel(application: Application) : AndroidViewModel(application
             }
 
             internalState.update { current ->
-                val keepSelected = current.selectedSubject.takeIf { it in subjects }.orEmpty()
+                val validCustomNames = cfg.customQuizzes.map { it.sheetName }.toSet()
+                val submittedSubjects = submittedQuestionsFlow.value.map { it.subject.trim() }.toSet()
+                val keepSelected = current.selectedSubject.takeIf {
+                    it in subjects || it in validCustomNames || it in submittedSubjects
+                }.orEmpty()
                 current.copy(
                     subjects = subjects,
                     selectedSubject = keepSelected,
@@ -265,6 +496,46 @@ class ModQuestViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private suspend fun flushPendingCustomQuizzes(cfg: ModQuestConfig) {
+        val pending = cfg.customQuizzes.filter { !it.syncedToSheet }
+        for (quiz in pending) {
+            val outcome = apiClient.createQuizSheet(
+                scriptUrl = cfg.scriptUrl,
+                sheetName = quiz.sheetName,
+                username = quiz.username,
+                subject = quiz.subject,
+                questions = quiz.questions
+            )
+            if (outcome.syncedToSheet) {
+                preferences.markCustomQuizSynced(quiz.sheetName)
+            }
+        }
+    }
+
+    private suspend fun flushPendingSubmittedQuestions(cfg: ModQuestConfig) {
+        val submitter = uiState.value.userProfile?.displayName
+            ?.ifBlank { uiState.value.studentNameInput }
+            .orEmpty()
+            .ifBlank { "Student" }
+        val pending = submittedQuestionsFlow.value.filter { !it.syncedToSheet && it.id.isNotBlank() }
+        for (q in pending) {
+            val outcome = apiClient.addQuestionToSheet(
+                scriptUrl = cfg.scriptUrl,
+                subject = q.subject,
+                question = q.question,
+                optionA = q.optionA,
+                optionB = q.optionB,
+                optionC = q.optionC,
+                optionD = q.optionD,
+                correctAnswer = q.correctAnswer,
+                submittedBy = submitter
+            )
+            if (outcome.syncedToSheet) {
+                pointsRepository.markSubmittedQuestionSynced(q.id)
+            }
+        }
+    }
+
     fun onStudentNameChanged(value: String) {
         internalState.update { it.copy(studentNameInput = value.take(30), hasEditedName = true) }
     }
@@ -276,6 +547,426 @@ class ModQuestViewModel(application: Application) : AndroidViewModel(application
     fun setLeaderboardSubjectFilter(subject: String?) {
         internalState.update { it.copy(leaderboardSubjectFilter = subject) }
     }
+
+    // --- Add Question Actions (Costs 10 Points) ---
+
+    fun openAddQuestionModal() {
+        val defaultSubject = uiState.value.selectedSubject
+            .ifBlank { uiState.value.subjects.firstOrNull().orEmpty() }
+        internalState.update { current ->
+            current.copy(
+                addQuestionState = AddQuestionUiState(
+                    isOpen = true,
+                    subjectInput = defaultSubject
+                )
+            )
+        }
+    }
+
+    fun closeAddQuestionModal() {
+        internalState.update {
+            it.copy(addQuestionState = AddQuestionUiState(isOpen = false))
+        }
+    }
+
+    fun onAddQuestionSubjectChanged(value: String) {
+        internalState.update {
+            it.copy(
+                addQuestionState = it.addQuestionState.copy(
+                    subjectInput = value.take(60),
+                    errorMessage = null,
+                    successMessage = null
+                )
+            )
+        }
+    }
+
+    fun onAddQuestionTextChanged(value: String) {
+        internalState.update {
+            it.copy(
+                addQuestionState = it.addQuestionState.copy(
+                    questionInput = value.take(400),
+                    errorMessage = null,
+                    successMessage = null
+                )
+            )
+        }
+    }
+
+    fun onAddQuestionOptionChanged(index: Int, value: String) {
+        val trimmed = value.take(150)
+        internalState.update { current ->
+            val st = current.addQuestionState
+            val updated = when (index) {
+                0 -> st.copy(optionA = trimmed)
+                1 -> st.copy(optionB = trimmed)
+                2 -> st.copy(optionC = trimmed)
+                3 -> st.copy(optionD = trimmed)
+                else -> st
+            }.copy(errorMessage = null, successMessage = null)
+            current.copy(addQuestionState = updated)
+        }
+    }
+
+    fun onAddQuestionCorrectIndexSelected(index: Int) {
+        if (index !in 0..3) return
+        internalState.update {
+            it.copy(
+                addQuestionState = it.addQuestionState.copy(
+                    correctIndex = index,
+                    errorMessage = null,
+                    successMessage = null
+                )
+            )
+        }
+    }
+
+    fun submitNewQuestion() {
+        val st = internalState.value.addQuestionState
+        if (!st.canSubmit) return
+
+        val balance = uiState.value.userPoints
+        if (balance < UserPointsRepository.COST_ADD_QUESTION) {
+            internalState.update {
+                it.copy(
+                    addQuestionState = it.addQuestionState.copy(
+                        errorMessage = "You need ${UserPointsRepository.COST_ADD_QUESTION} points to add a question (current balance: $balance pts)."
+                    )
+                )
+            }
+            return
+        }
+
+        val subject = st.subjectInput.trim()
+        val question = st.questionInput.trim()
+        val optA = st.optionA.trim()
+        val optB = st.optionB.trim()
+        val optC = st.optionC.trim()
+        val optD = st.optionD.trim()
+        val correctAns = st.selectedCorrectAnswer
+        val submitter = uiState.value.userProfile?.displayName
+            ?.ifBlank { uiState.value.studentNameInput }
+            .orEmpty()
+            .ifBlank { "Student" }
+
+        viewModelScope.launch {
+            internalState.update {
+                it.copy(
+                    addQuestionState = it.addQuestionState.copy(
+                        isSubmitting = true,
+                        errorMessage = null,
+                        successMessage = null
+                    )
+                )
+            }
+
+            val result = pointsRepository.submitQuestionWithPoints(
+                subject = subject,
+                question = question,
+                optionA = optA,
+                optionB = optB,
+                optionC = optC,
+                optionD = optD,
+                correctAnswer = correctAns
+            )
+
+            result.onSuccess { saved ->
+                // Sync the new question to Google Sheets in background
+                val cfg = preferences.getConfig()
+                val sheetOutcome = apiClient.addQuestionToSheet(
+                    scriptUrl = cfg.scriptUrl,
+                    subject = saved.subject,
+                    question = saved.question,
+                    optionA = saved.optionA,
+                    optionB = saved.optionB,
+                    optionC = saved.optionC,
+                    optionD = saved.optionD,
+                    correctAnswer = saved.correctAnswer,
+                    submittedBy = submitter
+                )
+                if (sheetOutcome.syncedToSheet && saved.id.isNotBlank()) {
+                    pointsRepository.markSubmittedQuestionSynced(saved.id)
+                }
+
+                val statusText = if (sheetOutcome.syncedToSheet) {
+                    "Question added to \"$subject\" (-10 pts) & synced to Google Sheet!"
+                } else {
+                    "Question added to \"$subject\" (-10 pts) & ready in your quizzes!"
+                }
+
+                internalState.update { current ->
+                    current.copy(
+                        selectedSubject = subject,
+                        addQuestionState = AddQuestionUiState(
+                            isOpen = true,
+                            subjectInput = subject,
+                            successMessage = statusText
+                        )
+                    )
+                }
+                _snackbarEvents.tryEmit(statusText)
+            }.onFailure { err ->
+                internalState.update {
+                    it.copy(
+                        addQuestionState = it.addQuestionState.copy(
+                            isSubmitting = false,
+                            errorMessage = err.localizedMessage ?: "Failed to add question."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    // --- PDF-to-Quiz Generator Actions (Costs 100 Points) ---
+
+    fun openPdfQuizGenerator() {
+        val currentName = uiState.value.studentNameInput.trim()
+        internalState.update { current ->
+            current.copy(
+                pdfQuizState = PdfQuizUiState(
+                    isOpen = true,
+                    usernameInput = currentName,
+                    subjectInput = "",
+                    questionCount = 15
+                )
+            )
+        }
+    }
+
+    fun closePdfQuizGenerator() {
+        pdfGenerationJob?.cancel()
+        internalState.update {
+            it.copy(pdfQuizState = PdfQuizUiState(isOpen = false))
+        }
+    }
+
+    fun onPdfUsernameChanged(value: String) {
+        internalState.update {
+            it.copy(
+                pdfQuizState = it.pdfQuizState.copy(
+                    usernameInput = value.take(30),
+                    errorMessage = null
+                )
+            )
+        }
+    }
+
+    fun onPdfSubjectChanged(value: String) {
+        internalState.update {
+            it.copy(
+                pdfQuizState = it.pdfQuizState.copy(
+                    subjectInput = value.take(45),
+                    errorMessage = null
+                )
+            )
+        }
+    }
+
+    fun onPdfQuestionCountSelected(count: Int) {
+        internalState.update {
+            it.copy(
+                pdfQuizState = it.pdfQuizState.copy(
+                    questionCount = count.coerceIn(5, 25),
+                    errorMessage = null
+                )
+            )
+        }
+    }
+
+    fun onPdfFilePicked(uri: Uri) {
+        viewModelScope.launch {
+            val info = runCatching {
+                pdfQuizGenerator.inspectPdf(context, uri)
+            }.getOrNull() ?: return@launch
+
+            val suggestedSubject = info.displayName
+                .substringBeforeLast('.')
+                .replace(Regex("[_\\-]+"), " ")
+                .trim()
+                .take(40)
+
+            internalState.update { current ->
+                val pdf = current.pdfQuizState
+                current.copy(
+                    pdfQuizState = pdf.copy(
+                        selectedPdfUri = info.uri,
+                        selectedPdfName = info.displayName,
+                        selectedPdfSizeBytes = info.sizeBytes,
+                        subjectInput = pdf.subjectInput.ifBlank { suggestedSubject },
+                        errorMessage = null,
+                        generatedSheetName = null,
+                        generatedQuestions = emptyList(),
+                        sheetStatusMessage = null
+                    )
+                )
+            }
+        }
+    }
+
+    fun generateQuizFromSelectedPdf() {
+        val pdfState = internalState.value.pdfQuizState
+        val uri = pdfState.selectedPdfUri
+        val username = pdfState.usernameInput.trim()
+        val subject = pdfState.subjectInput.trim()
+
+        if (uri == null || username.isEmpty() || subject.isEmpty() || pdfState.isGenerating) {
+            return
+        }
+
+        val currentPoints = uiState.value.userPoints
+        if (currentPoints < UserPointsRepository.COST_PDF_UPLOAD) {
+            internalState.update { current ->
+                current.copy(
+                    pdfQuizState = current.pdfQuizState.copy(
+                        errorMessage = "You need ${UserPointsRepository.COST_PDF_UPLOAD} points to upload a PDF (current balance: $currentPoints pts)."
+                    )
+                )
+            }
+            return
+        }
+
+        val targetSheetName = buildUserSubjectSheetName(username, subject)
+        pdfGenerationJob?.cancel()
+        pdfGenerationJob = viewModelScope.launch {
+            internalState.update { current ->
+                current.copy(
+                    studentNameInput = username,
+                    hasEditedName = true,
+                    pdfQuizState = current.pdfQuizState.copy(
+                        isGenerating = true,
+                        progressMessage = "Reading PDF & generating ${pdfState.questionCount} quiz questions with Gemini…",
+                        errorMessage = null,
+                        generatedSheetName = null,
+                        generatedQuestions = emptyList(),
+                        sheetStatusMessage = null
+                    )
+                )
+            }
+
+            preferences.saveStudentName(username)
+
+            try {
+                val generated = pdfQuizGenerator.generateQuizFromPdf(
+                    context = context,
+                    pdfUri = uri,
+                    subjectName = subject,
+                    questionCount = pdfState.questionCount
+                )
+
+                // Atomically deduct 100 points only after Gemini successfully builds valid questions
+                internalState.update { current ->
+                    current.copy(
+                        pdfQuizState = current.pdfQuizState.copy(
+                            progressMessage = "Redeeming ${UserPointsRepository.COST_PDF_UPLOAD} points…"
+                        )
+                    )
+                }
+
+                val spendResult = pointsRepository.spendPointsForPdfUpload(targetSheetName)
+                if (spendResult.isFailure) {
+                    val msg = spendResult.exceptionOrNull()?.localizedMessage
+                        ?: "Could not redeem ${UserPointsRepository.COST_PDF_UPLOAD} points for PDF upload."
+                    internalState.update { current ->
+                        current.copy(
+                            pdfQuizState = current.pdfQuizState.copy(
+                                isGenerating = false,
+                                progressMessage = "",
+                                errorMessage = msg
+                            )
+                        )
+                    }
+                    return@launch
+                }
+
+                internalState.update { current ->
+                    current.copy(
+                        pdfQuizState = current.pdfQuizState.copy(
+                            progressMessage = "Creating Google Sheet tab \"$targetSheetName\"…"
+                        )
+                    )
+                }
+
+                val cfg = preferences.getConfig()
+                val sheetOutcome = apiClient.createQuizSheet(
+                    scriptUrl = cfg.scriptUrl,
+                    sheetName = targetSheetName,
+                    username = username,
+                    subject = subject,
+                    questions = generated
+                )
+
+                val finalSheetName = sheetOutcome.sheetName.ifBlank { targetSheetName }
+                val customQuiz = CustomPdfQuiz(
+                    sheetName = finalSheetName,
+                    username = username,
+                    subject = subject,
+                    questions = generated,
+                    syncedToSheet = sheetOutcome.syncedToSheet,
+                    createdAtEpochMs = System.currentTimeMillis()
+                )
+                preferences.saveCustomQuiz(customQuiz)
+
+                internalState.update { current ->
+                    current.copy(
+                        selectedSubject = finalSheetName,
+                        pdfQuizState = current.pdfQuizState.copy(
+                            isGenerating = false,
+                            progressMessage = "",
+                            generatedSheetName = finalSheetName,
+                            generatedQuestions = generated,
+                            sheetSyncSucceeded = sheetOutcome.syncedToSheet,
+                            sheetStatusMessage = "${sheetOutcome.message} (-100 pts)"
+                        )
+                    )
+                }
+
+                _snackbarEvents.tryEmit("PDF Quiz ready! Redeemed 100 points.")
+                // Refresh live Google Sheet tabs in background so new sheet is indexed
+                syncSheetInBackground(showToast = false)
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "PDF quiz generation timed out", e)
+                internalState.update { current ->
+                    current.copy(
+                        pdfQuizState = current.pdfQuizState.copy(
+                            isGenerating = false,
+                            progressMessage = "",
+                            errorMessage = "Quiz generation timed out. No points were deducted. Try a smaller PDF or fewer questions."
+                        )
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "PDF quiz generation failed", e)
+                internalState.update { current ->
+                    current.copy(
+                        pdfQuizState = current.pdfQuizState.copy(
+                            isGenerating = false,
+                            progressMessage = "",
+                            errorMessage = e.localizedMessage ?: "Failed to generate quiz from PDF. No points were deducted."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun startGeneratedPdfQuiz() {
+        val sheetName = internalState.value.pdfQuizState.generatedSheetName ?: return
+        val username = internalState.value.pdfQuizState.usernameInput.trim()
+        internalState.update {
+            it.copy(
+                studentNameInput = username.ifBlank { it.studentNameInput },
+                hasEditedName = true,
+                selectedSubject = sheetName,
+                pdfQuizState = PdfQuizUiState(isOpen = false)
+            )
+        }
+        startQuiz(overrideSubject = sheetName)
+    }
+
+    // --- Quiz Flow Actions ---
 
     fun startQuiz(overrideSubject: String? = null) {
         val snapshot = uiState.value
@@ -292,51 +983,100 @@ class ModQuestViewModel(application: Application) : AndroidViewModel(application
                     selectedSubject = subject,
                     stage = ModQuestStage.Loading(
                         headline = "Preparing $subject Quiz",
-                        detail = "Shuffling 25 random questions from your Google Sheet…"
+                        detail = "Selecting fresh non-repeating questions & shuffling choices…"
                     )
                 )
             }
             val cfg = preferences.getConfig()
-            val result = apiClient.fetchRandomQuestions(cfg.scriptUrl, cfg.sheetId, subject)
-            result.fold(
-                onSuccess = { fetched ->
-                    if (fetched.questions.isEmpty()) {
-                        internalState.update {
-                            it.copy(
-                                stage = ModQuestStage.Error(
-                                    message = "No valid questions found in \"$subject\".",
-                                    subject = subject
-                                )
-                            )
-                        }
-                    } else {
-                        internalState.update {
-                            it.copy(
-                                diagnostic = it.diagnostic.copy(source = fetched.source),
-                                stage = ModQuestStage.ActiveQuiz(
-                                    studentName = name,
-                                    subject = subject,
-                                    questions = fetched.questions,
-                                    currentIndex = 0,
-                                    answers = emptyMap(),
-                                    elapsedSeconds = 0
-                                )
-                            )
-                        }
-                        startQuizTimer()
-                    }
-                },
-                onFailure = { err ->
+            val seenKeys = preferences.getSeenQuestionKeys(subject)
+            val localCustom = cfg.customQuizzes.firstOrNull {
+                it.sheetName.equals(subject, ignoreCase = true)
+            }
+            val userAddedForSubject = submittedQuestionsFlow.value
+                .filter { it.subject.equals(subject, ignoreCase = true) }
+                .mapIndexed { idx, sq ->
+                    QuizQuestion(
+                        id = 100_000 + idx,
+                        question = sq.question,
+                        options = listOf(sq.optionA, sq.optionB, sq.optionC, sq.optionD),
+                        correctAnswer = sq.correctAnswer
+                    )
+                }
+
+            val remoteResult = apiClient.fetchRandomQuestions(
+                scriptUrl = cfg.scriptUrl,
+                sheetId = cfg.sheetId,
+                subject = subject,
+                previouslySeenKeys = seenKeys
+            )
+
+            if (remoteResult.isSuccess) {
+                val fetched = remoteResult.getOrThrow()
+                val combinedPool = if (userAddedForSubject.isNotEmpty()) {
+                    apiClient.selectNonRepeatingQuestions(
+                        allQuestions = fetched.questions + userAddedForSubject,
+                        previouslySeenKeys = seenKeys
+                    )
+                } else null
+
+                val finalQuestions = combinedPool?.questions ?: fetched.questions
+                val finalSeenKeys = combinedPool?.updatedSeenKeys ?: fetched.updatedSeenKeys
+
+                if (finalQuestions.isNotEmpty()) {
+                    preferences.saveSeenQuestionKeys(subject, finalSeenKeys)
                     internalState.update {
                         it.copy(
-                            stage = ModQuestStage.Error(
-                                message = err.message ?: "Failed to load questions.",
-                                subject = subject
+                            diagnostic = it.diagnostic.copy(source = fetched.source),
+                            stage = ModQuestStage.ActiveQuiz(
+                                studentName = name,
+                                subject = subject,
+                                questions = finalQuestions,
+                                currentIndex = 0,
+                                answers = emptyMap(),
+                                elapsedSeconds = 0
                             )
                         )
                     }
+                    startQuizTimer()
+                    return@launch
                 }
-            )
+            }
+
+            val fallbackPool = buildList {
+                if (localCustom != null) addAll(localCustom.questions)
+                addAll(userAddedForSubject)
+            }
+            if (fallbackPool.isNotEmpty()) {
+                val dealt = apiClient.selectNonRepeatingQuestions(
+                    allQuestions = fallbackPool,
+                    previouslySeenKeys = seenKeys
+                )
+                preferences.saveSeenQuestionKeys(subject, dealt.updatedSeenKeys)
+                internalState.update {
+                    it.copy(
+                        stage = ModQuestStage.ActiveQuiz(
+                            studentName = name,
+                            subject = subject,
+                            questions = dealt.questions,
+                            currentIndex = 0,
+                            answers = emptyMap(),
+                            elapsedSeconds = 0
+                        )
+                    )
+                }
+                startQuizTimer()
+                return@launch
+            }
+
+            val err = remoteResult.exceptionOrNull()
+            internalState.update {
+                it.copy(
+                    stage = ModQuestStage.Error(
+                        message = err?.message ?: "No valid questions found in \"$subject\".",
+                        subject = subject
+                    )
+                )
+            }
         }
     }
 
@@ -409,7 +1149,7 @@ class ModQuestViewModel(application: Application) : AndroidViewModel(application
             )
             preferences.appendResult(record)
 
-            // Show score summary immediately while syncing to Google Sheet in the background
+            // Show score summary immediately while crediting Firebase points & syncing Google Sheet
             internalState.update {
                 it.copy(
                     stage = ModQuestStage.ScoreSummary(
@@ -417,10 +1157,40 @@ class ModQuestViewModel(application: Application) : AndroidViewModel(application
                         tierMessage = tierMessage,
                         saveStatusMessage = "Syncing score to Google Sheet…",
                         isRetryingSave = true,
+                        pointsEarned = score,
+                        pointsStatusMessage = if (score > 0) "Crediting +$score points to your balance…" else null,
                         questions = quiz.questions,
                         answers = quiz.answers
                     )
                 )
+            }
+
+            // Award +1 point per correct answer atomically in Firestore
+            val earnResult = pointsRepository.earnQuizPoints(
+                correctCount = score,
+                subject = quiz.subject,
+                totalQuestions = total
+            )
+            val pointsMsg = earnResult.fold(
+                onSuccess = { newBal ->
+                    if (score > 0) "+$score pts added! New balance: $newBal pts"
+                    else "Quiz logged (0 correct answers = +0 pts)"
+                },
+                onFailure = { err ->
+                    "Could not credit points: ${err.localizedMessage ?: "Check connection"}"
+                }
+            )
+
+            internalState.update { current ->
+                val summary = current.stage as? ModQuestStage.ScoreSummary
+                if (summary != null && summary.record.timestampEpochMs == now) {
+                    current.copy(
+                        stage = summary.copy(
+                            pointsEarned = if (earnResult.isSuccess) score else 0,
+                            pointsStatusMessage = pointsMsg
+                        )
+                    )
+                } else current
             }
 
             val cfg = preferences.getConfig()
@@ -452,7 +1222,7 @@ class ModQuestViewModel(application: Application) : AndroidViewModel(application
                 }
             }
 
-            // Refresh live subjects, Results leaderboard, and flush any older pending scores in background
+            // Refresh live subjects, Results leaderboard, and flush any older pending items in background
             syncSheetInBackground(showToast = false, skipPendingTimestampMs = now)
         }
     }
@@ -548,6 +1318,11 @@ class ModQuestViewModel(application: Application) : AndroidViewModel(application
         val resultsError: String? = null,
         val leaderboardSubjectFilter: String? = null,
         val diagnostic: ConnectionDiagnostic = ConnectionDiagnostic(),
-        val stage: ModQuestStage = ModQuestStage.Start
+        val stage: ModQuestStage = ModQuestStage.Start,
+        val pdfQuizState: PdfQuizUiState = PdfQuizUiState(),
+        val addQuestionState: AddQuestionUiState = AddQuestionUiState(),
+        val isWalletOpen: Boolean = false,
+        val isRegistering: Boolean = false,
+        val registrationError: String? = null
     )
 }

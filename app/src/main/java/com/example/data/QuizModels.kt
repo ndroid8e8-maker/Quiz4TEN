@@ -1,5 +1,8 @@
 package com.example.data
 
+import java.security.SecureRandom
+import java.util.Locale
+
 data class QuizQuestion(
     val id: Int,
     val question: String,
@@ -14,8 +17,8 @@ data class QuizQuestion(
         val exact = options.indexOf(correctAnswer)
         if (exact >= 0) return exact
 
-        val normalizedTarget = correctAnswer.trim().lowercase()
-        val ciMatch = options.indexOfFirst { it.trim().lowercase() == normalizedTarget }
+        val normalizedTarget = correctAnswer.trim().lowercase(Locale.US)
+        val ciMatch = options.indexOfFirst { it.trim().lowercase(Locale.US) == normalizedTarget }
         if (ciMatch >= 0) return ciMatch
 
         return when (normalizedTarget) {
@@ -26,6 +29,69 @@ data class QuizQuestion(
             else -> -1
         }
     }
+
+    /**
+     * Normalized deduplication key used to prevent repeating the same question
+     * across consecutive attempts of the same subject.
+     */
+    fun dedupKey(): String {
+        val normalized = question
+            .trim()
+            .lowercase(Locale.US)
+            .replace(Regex("\\s+"), " ")
+        return "${normalized.hashCode()}_${normalized.take(48)}"
+    }
+
+    /**
+     * Returns a copy with options shuffled using SecureRandom while preserving
+     * the resolved correctAnswer text so grading stays 100% accurate.
+     */
+    fun withShuffledOptions(random: SecureRandom): QuizQuestion {
+        val resolvedIdx = correctOptionIndex()
+        val resolvedCorrect = if (resolvedIdx in options.indices && options[resolvedIdx].isNotBlank()) {
+            options[resolvedIdx]
+        } else {
+            correctAnswer
+        }
+        val validOptions = options.filter { it.isNotBlank() }.toMutableList()
+        if (validOptions.size < 2) return this
+
+        for (i in validOptions.lastIndex downTo 1) {
+            val j = random.nextInt(i + 1)
+            val tmp = validOptions[i]
+            validOptions[i] = validOptions[j]
+            validOptions[j] = tmp
+        }
+        return copy(options = validOptions, correctAnswer = resolvedCorrect)
+    }
+}
+
+data class CustomPdfQuiz(
+    val sheetName: String,
+    val username: String,
+    val subject: String,
+    val questions: List<QuizQuestion>,
+    val syncedToSheet: Boolean = false,
+    val createdAtEpochMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Formats a Google Sheets-safe tab name in the required `username_subject` format.
+ * Removes illegal sheet title characters ([: \ / ? * [ ]]) and keeps total length <= 95 chars.
+ */
+fun buildUserSubjectSheetName(username: String, subject: String): String {
+    val illegalChars = Regex("[:\\\\/?*\\[\\]]")
+    val cleanUser = username.trim()
+        .replace(illegalChars, "")
+        .replace(Regex("\\s+"), "_")
+        .take(35)
+        .ifBlank { "Student" }
+    val cleanSubject = subject.trim()
+        .replace(illegalChars, "")
+        .replace(Regex("\\s+"), "_")
+        .take(55)
+        .ifBlank { "PDFQuiz" }
+    return "${cleanUser}_${cleanSubject}".take(95)
 }
 
 enum class PerformanceStatus(val sheetLabel: String) {
@@ -41,7 +107,7 @@ enum class PerformanceStatus(val sheetLabel: String) {
         }
 
         fun fromRaw(raw: String?, fallbackPercentage: Int): PerformanceStatus {
-            val cleaned = raw?.trim()?.uppercase().orEmpty()
+            val cleaned = raw?.trim()?.uppercase(Locale.US).orEmpty()
             return when {
                 cleaned.contains("EXCELLENT") -> EXCELLENT
                 cleaned.contains("GOOD") -> GOOD

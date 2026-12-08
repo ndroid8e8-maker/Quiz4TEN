@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.EmojiEvents
@@ -44,39 +45,107 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.ai.configureAppCheck
+import com.example.firebase.UserPointsRepository
+import com.example.firebase.signOutUser
 import com.example.ui.ModQuestStage
 import com.example.ui.ModQuestTab
 import com.example.ui.ModQuestViewModel
+import com.example.ui.ProfileLoadState
 import com.example.ui.screens.ActiveQuizScreen
+import com.example.ui.screens.AddQuestionModal
+import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.LeaderboardScreen
+import com.example.ui.screens.MobileRegistrationScreen
+import com.example.ui.screens.ModQuestIntroScreen
+import com.example.ui.screens.PdfQuizModal
+import com.example.ui.screens.PersistentPointsBar
+import com.example.ui.screens.PointsWalletModal
 import com.example.ui.screens.ScoreSummaryScreen
 import com.example.ui.screens.StartQuizScreen
 import com.example.ui.theme.ModQuestTheme
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Configure Firebase App Check with launch intent before UI, ViewModels, or Firebase calls
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         setContent {
             ModQuestTheme {
-                ModQuestApp()
+                var showIntro by rememberSaveable { mutableStateOf(true) }
+                Crossfade(
+                    targetState = showIntro,
+                    label = "app_intro_transition",
+                    modifier = Modifier.fillMaxSize()
+                ) { isIntro ->
+                    if (isIntro) {
+                        ModQuestIntroScreen(onFinished = { showIntro = false })
+                    } else {
+                        ModQuestAuthGate()
+                    }
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun ModQuestAuthGate() {
+    val auth = remember { Firebase.auth }
+    var currentUser by remember { mutableStateOf(auth.currentUser) }
+
+    DisposableEffect(auth) {
+        val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+            currentUser = firebaseAuth.currentUser
+        }
+        auth.addAuthStateListener(listener)
+        onDispose { auth.removeAuthStateListener(listener) }
+    }
+
+    val signedInUser = currentUser
+    if (signedInUser == null) {
+        AuthScreen(
+            onAuthSuccess = {
+                currentUser = auth.currentUser
+            }
+        )
+    } else {
+        val uid = signedInUser.uid
+        val googleName = signedInUser.displayName.orEmpty()
+        key(uid) {
+            AuthenticatedModQuestApp(
+                uid = uid,
+                googleDisplayName = googleName,
+                onSignedOut = {
+                    currentUser = auth.currentUser
+                }
+            )
         }
     }
 }
@@ -90,10 +159,106 @@ private data class TabNavSpec(
 )
 
 @Composable
-fun ModQuestApp(
-    viewModel: ModQuestViewModel = viewModel()
+private fun AuthenticatedModQuestApp(
+    uid: String,
+    googleDisplayName: String,
+    onSignedOut: () -> Unit
 ) {
+    val context = LocalContext.current
+    val appContext = context.applicationContext
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    val viewModel: ModQuestViewModel = viewModel(
+        key = uid,
+        factory = viewModelFactory {
+            initializer {
+                ModQuestViewModel(
+                    appContext = appContext,
+                    userId = uid,
+                    pointsRepository = UserPointsRepository(appContext)
+                )
+            }
+        }
+    )
+
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val performSignOut: () -> Unit = {
+        viewModel.closeWallet()
+        signOutUser(
+            credentialManager = credentialManager,
+            scope = scope,
+            onSignOutComplete = onSignedOut
+        )
+    }
+
+    when (val profileState = uiState.profileState) {
+        ProfileLoadState.Loading -> {
+            Scaffold(
+                contentWindowInsets = WindowInsets.safeDrawing,
+                containerColor = MaterialTheme.colorScheme.background
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    LoadingStageView(
+                        headline = "Loading Your Account",
+                        detail = "Syncing your MODQuest profile and points balance…"
+                    )
+                }
+            }
+        }
+
+        is ProfileLoadState.Error -> {
+            Scaffold(
+                contentWindowInsets = WindowInsets.safeDrawing,
+                containerColor = MaterialTheme.colorScheme.background
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    ErrorStageView(
+                        message = profileState.message,
+                        onTryAgain = { viewModel.syncSheetInBackground(showToast = false) },
+                        onBackHome = performSignOut,
+                        secondaryActionLabel = "Sign Out"
+                    )
+                }
+            }
+        }
+
+        ProfileLoadState.Unregistered -> {
+            MobileRegistrationScreen(
+                initialName = googleDisplayName.ifBlank { uiState.studentNameInput },
+                isSaving = uiState.isRegistering,
+                errorMessage = uiState.registrationError,
+                onRegister = viewModel::registerUserProfile,
+                onSignOut = performSignOut
+            )
+        }
+
+        is ProfileLoadState.Registered -> {
+            ModQuestRegisteredShell(
+                viewModel = viewModel,
+                uiState = uiState,
+                profile = profileState.profile,
+                onSignOut = performSignOut
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModQuestRegisteredShell(
+    viewModel: ModQuestViewModel,
+    uiState: com.example.ui.ModQuestUiState,
+    profile: com.example.firebase.UserProfile,
+    onSignOut: () -> Unit
+) {
     var activeTab by rememberSaveable { mutableStateOf(ModQuestTab.QUIZ) }
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -149,6 +314,14 @@ fun ModQuestApp(
             contentWindowInsets = WindowInsets.safeDrawing,
             containerColor = MaterialTheme.colorScheme.background,
             snackbarHost = { SnackbarHost(snackbarHostState) },
+            // Always-visible points balance bar across every screen (Quiz, ActiveQuiz, Score, Leaderboard)
+            topBar = {
+                PersistentPointsBar(
+                    profile = profile,
+                    onOpenWallet = viewModel::openWallet,
+                    modifier = Modifier.statusBarsPadding()
+                )
+            },
             bottomBar = {
                 if (showChrome && !useNavRail) {
                     NavigationBar(
@@ -263,7 +436,9 @@ fun ModQuestApp(
                                             onSelectSubject = viewModel::onSubjectSelected,
                                             onStartQuiz = { viewModel.startQuiz() },
                                             onRefreshSubjects = { viewModel.syncSheetInBackground(showToast = false) },
-                                            onOpenLeaderboard = { activeTab = ModQuestTab.LEADERBOARD }
+                                            onOpenLeaderboard = { activeTab = ModQuestTab.LEADERBOARD },
+                                            onOpenPdfQuiz = viewModel::openPdfQuizGenerator,
+                                            onOpenAddQuestion = viewModel::openAddQuestionModal
                                         )
                                     }
                                 }
@@ -278,6 +453,43 @@ fun ModQuestApp(
                     }
                 }
             }
+        }
+
+        if (uiState.pdfQuizState.isOpen) {
+            PdfQuizModal(
+                state = uiState.pdfQuizState,
+                userPoints = profile.points,
+                onDismiss = viewModel::closePdfQuizGenerator,
+                onUsernameChange = viewModel::onPdfUsernameChanged,
+                onSubjectChange = viewModel::onPdfSubjectChanged,
+                onQuestionCountChange = viewModel::onPdfQuestionCountSelected,
+                onPdfPicked = viewModel::onPdfFilePicked,
+                onGenerateQuiz = viewModel::generateQuizFromSelectedPdf,
+                onStartGeneratedQuiz = viewModel::startGeneratedPdfQuiz
+            )
+        }
+
+        if (uiState.addQuestionState.isOpen) {
+            AddQuestionModal(
+                state = uiState.addQuestionState,
+                availableSubjects = uiState.subjects,
+                userPoints = profile.points,
+                onDismiss = viewModel::closeAddQuestionModal,
+                onSubjectChange = viewModel::onAddQuestionSubjectChanged,
+                onQuestionChange = viewModel::onAddQuestionTextChanged,
+                onOptionChange = viewModel::onAddQuestionOptionChanged,
+                onSelectCorrectIndex = viewModel::onAddQuestionCorrectIndexSelected,
+                onSubmitQuestion = viewModel::submitNewQuestion
+            )
+        }
+
+        if (uiState.isWalletOpen) {
+            PointsWalletModal(
+                profile = profile,
+                transactions = uiState.pointTransactions,
+                onDismiss = viewModel::closeWallet,
+                onSignOut = onSignOut
+            )
         }
     }
 }
@@ -322,7 +534,8 @@ private fun LoadingStageView(
 private fun ErrorStageView(
     message: String,
     onTryAgain: () -> Unit,
-    onBackHome: () -> Unit
+    onBackHome: () -> Unit,
+    secondaryActionLabel: String = "Back Home"
 ) {
     BackHandler { onBackHome() }
 
@@ -370,7 +583,7 @@ private fun ErrorStageView(
                         onClick = onBackHome,
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Back Home")
+                        Text(secondaryActionLabel)
                     }
                     Button(
                         onClick = onTryAgain,

@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,6 +25,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.CheckCircle
@@ -35,7 +38,8 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Science
-import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.filled.Stars
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Quiz
 import androidx.compose.material3.Button
@@ -43,6 +47,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -55,8 +60,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -65,8 +72,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.data.ConnectionSource
 import com.example.data.PerformanceStatus
 import com.example.data.QuizResultRecord
 import com.example.ui.ModQuestUiState
@@ -83,6 +90,8 @@ fun StartQuizScreen(
     onStartQuiz: () -> Unit,
     onRefreshSubjects: () -> Unit,
     onOpenLeaderboard: () -> Unit,
+    onOpenPdfQuiz: () -> Unit,
+    onOpenAddQuestion: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -96,14 +105,9 @@ fun StartQuizScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Compact MODQuest Header Banner
+            // Impressive, Minimal MODQuest Brand Header
             item(key = "hero_banner") {
-                ModQuestHeroBanner(
-                    connectionSource = uiState.diagnostic.source,
-                    resultsCount = uiState.sheetResults.size,
-                    onRefreshSync = onRefreshSubjects,
-                    onOpenLeaderboard = onOpenLeaderboard
-                )
+                ModQuestHeroBanner()
             }
 
             // Compact Student Name Card
@@ -210,17 +214,75 @@ fun StartQuizScreen(
                                     }
                                 }
                             }
-                            IconButton(
-                                onClick = onRefreshSubjects,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                IconButton(
+                                    onClick = onRefreshSubjects,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("refresh_subjects_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Refresh,
+                                        contentDescription = stringResource(R.string.action_refresh),
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Compact Points-Redemption Action Row (Add Question: 10 pts | Upload PDF: 100 pts)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = onOpenAddQuestion,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                 modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("refresh_subjects_button")
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("open_add_question_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Filled.Refresh,
-                                    contentDescription = stringResource(R.string.action_refresh),
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
+                                    imageVector = Icons.Filled.AddCircleOutline,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = "${stringResource(R.string.action_add_question)} • 10 pts",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            FilledTonalButton(
+                                onClick = onOpenPdfQuiz,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("open_pdf_quiz_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.UploadFile,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = "${stringResource(R.string.action_pdf_quiz)} • 100 pts",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -318,8 +380,8 @@ fun StartQuizScreen(
                         modifier = Modifier.weight(1f)
                     )
                     RuleFeaturePill(
-                        icon = Icons.Outlined.Bolt,
-                        label = "Instant",
+                        icon = Icons.Filled.Stars,
+                        label = "+1 pt/Ans",
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -394,152 +456,115 @@ fun StartQuizScreen(
 }
 
 @Composable
-private fun ModQuestHeroBanner(
-    connectionSource: ConnectionSource,
-    resultsCount: Int,
-    onRefreshSync: () -> Unit,
-    onOpenLeaderboard: () -> Unit
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primary)
-    ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            Image(
-                painter = painterResource(id = R.drawable.img_modquest_hero_1796701926064),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.matchParentSize()
-            )
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(
-                                Color(0xEC162473),
-                                Color(0xD8253BB5),
-                                Color(0xDC0B5E46)
-                            )
-                        )
-                    )
-            )
+private fun ModQuestHeroBanner() {
+    val navyDeep = Color(0xFF0D2345)
+    val navyMid = Color(0xFF15386B)
+    val tealAccent = Color(0xFF0E8F86)
+    val tealGlow = Color(0xFF2ED3C4)
 
-            Column(
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("modquest_brand_header"),
+        shape = RoundedCornerShape(22.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+        colors = CardDefaults.cardColors(containerColor = navyDeep)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(navyDeep, navyMid, tealAccent)
+                    )
+                )
+        ) {
+            // Subtle architectural geometric accent rings
+            Canvas(modifier = Modifier.matchParentSize()) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(tealGlow.copy(alpha = 0.24f), Color.Transparent),
+                        center = Offset(size.width * 0.92f, size.height * 0.15f),
+                        radius = size.height * 1.4f
+                    ),
+                    radius = size.height * 1.4f,
+                    center = Offset(size.width * 0.92f, size.height * 0.15f)
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.08f),
+                    radius = size.height * 0.95f,
+                    center = Offset(size.width * 0.96f, size.height * 0.92f),
+                    style = Stroke(width = 1.5.dp.toPx())
+                )
+                drawCircle(
+                    color = tealGlow.copy(alpha = 0.14f),
+                    radius = size.height * 0.62f,
+                    center = Offset(size.width * 0.96f, size.height * 0.92f),
+                    style = Stroke(width = 1.dp.toPx())
+                )
+            }
+
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                // Crisp elevated white logo medallion with subtle teal halo
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color.White,
+                    shadowElevation = 4.dp,
+                    border = BorderStroke(1.5.dp, tealGlow.copy(alpha = 0.45f)),
+                    modifier = Modifier.size(56.dp)
                 ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.img_modquest_logo_mark),
+                        contentDescription = "MODQuest Logo",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(5.dp)
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "MODQUEST",
+                        style = MaterialTheme.typography.headlineSmall.copy(
+                            letterSpacing = 1.6.sp
+                        ),
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .width(22.dp)
+                                .height(2.5.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(tealGlow)
+                        )
                         Text(
-                            text = stringResource(R.string.app_name),
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
+                            text = "CLASS X BOARD PREP",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                letterSpacing = 1.4.sp
+                            ),
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFD2F5F1),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = Color.White.copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f))
-                        ) {
-                            Text(
-                                text = stringResource(R.string.badge_cbse),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFFD8F7EA),
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                            )
-                        }
-                    }
-
-                    val dotColor = when (connectionSource) {
-                        ConnectionSource.APPS_SCRIPT_API,
-                        ConnectionSource.PUBLIC_SHEET_READ -> Color(0xFF4BE3AB)
-                        ConnectionSource.CONNECTING -> Color(0xFFFFD166)
-                        ConnectionSource.DISCONNECTED -> Color(0xFFFF8A96)
-                    }
-                    Surface(
-                        onClick = onRefreshSync,
-                        shape = RoundedCornerShape(50),
-                        color = Color.White.copy(alpha = 0.16f),
-                        modifier = Modifier.testTag("connection_status_badge")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(dotColor)
-                            )
-                            Text(
-                                text = connectionSource.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = stringResource(R.string.app_tagline),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFE0E8FF),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    if (resultsCount > 0) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Surface(
-                            onClick = onOpenLeaderboard,
-                            shape = RoundedCornerShape(50),
-                            color = Color.White.copy(alpha = 0.16f)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.EmojiEvents,
-                                    contentDescription = null,
-                                    tint = Color(0xFFFFD166),
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Text(
-                                    text = "$resultsCount scores",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White,
-                                    maxLines = 1
-                                )
-                            }
-                        }
                     }
                 }
             }
