@@ -20,11 +20,9 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Quiz
-import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.EmojiEvents
 import androidx.compose.material.icons.outlined.Quiz
 import androidx.compose.material3.Button
@@ -43,6 +41,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,6 +55,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.ModQuestStage
@@ -64,7 +66,6 @@ import com.example.ui.ModQuestViewModel
 import com.example.ui.screens.ActiveQuizScreen
 import com.example.ui.screens.LeaderboardScreen
 import com.example.ui.screens.ScoreSummaryScreen
-import com.example.ui.screens.SheetConnectScreen
 import com.example.ui.screens.StartQuizScreen
 import com.example.ui.theme.ModQuestTheme
 
@@ -96,6 +97,19 @@ fun ModQuestApp(
     var activeTab by rememberSaveable { mutableStateOf(ModQuestTab.QUIZ) }
     val snackbarHostState = remember { SnackbarHostState() }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) {
+                viewModel.syncSheetInBackground(showToast = false)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     LaunchedEffect(viewModel) {
         viewModel.snackbarEvents.collect { msg ->
             snackbarHostState.showSnackbar(msg)
@@ -104,7 +118,7 @@ fun ModQuestApp(
 
     val showChrome = !uiState.isFullScreenQuizFlow
 
-    // Return to primary Quiz tab on back press from Leaderboard or Sheet Sync
+    // Return to Quiz tab on back press from Leaderboard
     BackHandler(enabled = showChrome && activeTab != ModQuestTab.QUIZ) {
         activeTab = ModQuestTab.QUIZ
     }
@@ -124,13 +138,6 @@ fun ModQuestApp(
                 selectedIcon = Icons.Filled.EmojiEvents,
                 unselectedIcon = Icons.Outlined.EmojiEvents,
                 testTag = "nav_leaderboard"
-            ),
-            TabNavSpec(
-                tab = ModQuestTab.SHEET_SYNC,
-                labelRes = R.string.nav_sheet_sync,
-                selectedIcon = Icons.Filled.CloudSync,
-                unselectedIcon = Icons.Outlined.CloudSync,
-                testTag = "nav_sheet_sync"
             )
         )
     }
@@ -222,11 +229,7 @@ fun ModQuestApp(
                                     onRetrySameSubject = {
                                         viewModel.startQuiz(overrideSubject = stage.record.subject)
                                     },
-                                    onRetryCloudSave = viewModel::retrySaveCurrentResult,
-                                    onOpenSetup = {
-                                        viewModel.returnToStart()
-                                        activeTab = ModQuestTab.SHEET_SYNC
-                                    }
+                                    onRetryCloudSave = viewModel::retrySaveCurrentResult
                                 )
 
                                 else -> Unit
@@ -251,11 +254,7 @@ fun ModQuestApp(
                                                     viewModel.returnToStart()
                                                 }
                                             },
-                                            onBackHome = viewModel::returnToStart,
-                                            onOpenSheetSync = {
-                                                viewModel.returnToStart()
-                                                activeTab = ModQuestTab.SHEET_SYNC
-                                            }
+                                            onBackHome = viewModel::returnToStart
                                         )
                                     } else {
                                         StartQuizScreen(
@@ -263,8 +262,7 @@ fun ModQuestApp(
                                             onNameChange = viewModel::onStudentNameChanged,
                                             onSelectSubject = viewModel::onSubjectSelected,
                                             onStartQuiz = { viewModel.startQuiz() },
-                                            onRefreshSubjects = { viewModel.refreshAllFromGoogleSheet(showToast = true) },
-                                            onOpenSheetSync = { activeTab = ModQuestTab.SHEET_SYNC },
+                                            onRefreshSubjects = { viewModel.syncSheetInBackground(showToast = false) },
                                             onOpenLeaderboard = { activeTab = ModQuestTab.LEADERBOARD }
                                         )
                                     }
@@ -273,18 +271,7 @@ fun ModQuestApp(
                                 ModQuestTab.LEADERBOARD -> LeaderboardScreen(
                                     uiState = uiState,
                                     onSelectSubjectFilter = viewModel::setLeaderboardSubjectFilter,
-                                    onRefresh = { viewModel.refreshAllFromGoogleSheet(showToast = true) },
-                                    onOpenSheetSync = { activeTab = ModQuestTab.SHEET_SYNC }
-                                )
-
-                                ModQuestTab.SHEET_SYNC -> SheetConnectScreen(
-                                    uiState = uiState,
-                                    onSaveConnection = viewModel::saveConnectionSettings,
-                                    onResetDefaults = viewModel::resetConnectionSettings,
-                                    onSyncNow = { viewModel.refreshAllFromGoogleSheet(showToast = true) },
-                                    onCopiedCodeToast = {
-                                        viewModel.emitSnackbar("Android API Code.gs copied to clipboard")
-                                    }
+                                    onRefresh = { viewModel.syncSheetInBackground(showToast = false) }
                                 )
                             }
                         }
@@ -335,8 +322,7 @@ private fun LoadingStageView(
 private fun ErrorStageView(
     message: String,
     onTryAgain: () -> Unit,
-    onBackHome: () -> Unit,
-    onOpenSheetSync: () -> Unit
+    onBackHome: () -> Unit
 ) {
     BackHandler { onBackHome() }
 
@@ -392,12 +378,6 @@ private fun ErrorStageView(
                     ) {
                         Text(stringResource(R.string.action_try_again))
                     }
-                }
-                OutlinedButton(
-                    onClick = onOpenSheetSync,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Check Sheet Sync Settings")
                 }
             }
         }

@@ -70,7 +70,6 @@ fun ScoreSummaryScreen(
     onPlayAgain: () -> Unit,
     onRetrySameSubject: () -> Unit,
     onRetryCloudSave: () -> Unit,
-    onOpenSetup: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     BackHandler { onPlayAgain() }
@@ -254,7 +253,7 @@ fun ScoreSummaryScreen(
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.weight(1f)
                         )
-                        if (!record.syncedToSheet) {
+                        if (!record.syncedToSheet && !summary.isRetryingSave) {
                             TextButton(onClick = onRetryCloudSave) {
                                 Text(stringResource(R.string.action_retry_save))
                             }
@@ -377,17 +376,6 @@ fun ScoreSummaryScreen(
                                 )
                             }
                         }
-                    }
-                }
-            }
-
-            if (!record.syncedToSheet) {
-                item(key = "setup_hint") {
-                    TextButton(
-                        onClick = onOpenSetup,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Configure Apps Script API for automatic Results tab saving")
                     }
                 }
             }

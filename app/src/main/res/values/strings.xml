@@ -4,7 +4,6 @@
     <string name="badge_cbse">CBSE CLASS 10</string>
     <string name="nav_quiz">Quiz</string>
     <string name="nav_leaderboard">Leaderboard</string>
-    <string name="nav_sheet_sync">Sheet Sync</string>
 
     <string name="label_student_name">Student Name</string>
     <string name="placeholder_student_name">Enter your full name</string>
@@ -20,9 +19,6 @@
     <string name="action_play_again">Play Again</string>
     <string name="action_retry_subject">Retry Subject</string>
     <string name="action_try_again">Try Again</string>
-    <string name="action_open_live_web">Open Live Web App</string>
-    <string name="action_backend_setup">Sheets API Setup</string>
-    <string name="action_copy_code_gs">Copy Upgraded Code.gs</string>
     <string name="action_refresh">Refresh</string>
     <string name="action_retry_save">Retry Cloud Save</string>
     <string name="action_review_answers">Review All Answers</string>

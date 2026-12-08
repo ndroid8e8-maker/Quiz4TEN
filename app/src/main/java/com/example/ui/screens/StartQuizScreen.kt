@@ -14,7 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -38,7 +38,6 @@ import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Quiz
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -47,7 +46,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -84,7 +82,6 @@ fun StartQuizScreen(
     onSelectSubject: (String) -> Unit,
     onStartQuiz: () -> Unit,
     onRefreshSubjects: () -> Unit,
-    onOpenSheetSync: () -> Unit,
     onOpenLeaderboard: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -96,30 +93,30 @@ fun StartQuizScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 720.dp),
-            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Editorial MODQuest Hero Card
+            // Compact MODQuest Header Banner
             item(key = "hero_banner") {
                 ModQuestHeroBanner(
                     connectionSource = uiState.diagnostic.source,
                     resultsCount = uiState.sheetResults.size,
-                    onOpenSheetSync = onOpenSheetSync,
+                    onRefreshSync = onRefreshSubjects,
                     onOpenLeaderboard = onOpenLeaderboard
                 )
             }
 
-            // Student Profile Card
+            // Compact Student Name Card
             item(key = "student_name_card") {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.large,
+                    shape = MaterialTheme.shapes.medium,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                 ) {
                     Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -128,7 +125,8 @@ fun StartQuizScreen(
                         ) {
                             Text(
                                 text = stringResource(R.string.label_student_name),
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
@@ -141,15 +139,22 @@ fun StartQuizScreen(
                         OutlinedTextField(
                             value = uiState.studentNameInput,
                             onValueChange = onNameChange,
-                            placeholder = { Text(stringResource(R.string.placeholder_student_name)) },
+                            placeholder = {
+                                Text(
+                                    text = stringResource(R.string.placeholder_student_name),
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            },
                             leadingIcon = {
                                 Icon(
                                     imageVector = Icons.Filled.Person,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             },
                             singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium,
                             shape = MaterialTheme.shapes.small,
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -163,47 +168,59 @@ fun StartQuizScreen(
                 }
             }
 
-            // Subject Selector Card
+            // Compact Subject Selector Card
             item(key = "subject_selector") {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.large,
+                    shape = MaterialTheme.shapes.medium,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                 ) {
                     Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 Text(
                                     text = stringResource(R.string.label_select_subject),
-                                    style = MaterialTheme.typography.titleMedium,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
-                                Text(
-                                    text = if (uiState.subjects.isNotEmpty()) {
-                                        "${uiState.subjects.size} CBSE subject tab(s) synced live"
-                                    } else {
-                                        "Synced directly with your Google Sheet"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                if (uiState.subjects.isNotEmpty()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = MaterialTheme.colorScheme.primaryContainer
+                                    ) {
+                                        Text(
+                                            text = "${uiState.subjects.size}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
                             }
                             IconButton(
                                 onClick = onRefreshSubjects,
-                                modifier = Modifier.testTag("refresh_subjects_button")
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("refresh_subjects_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Refresh,
                                     contentDescription = stringResource(R.string.action_refresh),
-                                    tint = MaterialTheme.colorScheme.primary
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
@@ -213,18 +230,18 @@ fun StartQuizScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(vertical = 20.dp),
+                                        .padding(vertical = 12.dp),
                                     horizontalArrangement = Arrangement.Center,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     CircularProgressIndicator(
-                                        modifier = Modifier.size(22.dp),
-                                        strokeWidth = 2.5.dp
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp
                                     )
-                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Spacer(modifier = Modifier.width(10.dp))
                                     Text(
                                         text = stringResource(R.string.loading_subjects),
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
@@ -232,51 +249,41 @@ fun StartQuizScreen(
 
                             uiState.subjects.isEmpty() -> {
                                 Surface(
-                                    shape = MaterialTheme.shapes.medium,
+                                    shape = MaterialTheme.shapes.small,
                                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
                                 ) {
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(16.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                            .padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Text(
-                                            text = "Connect Your Google Sheet",
+                                            text = "Unable to Load Subjects",
                                             style = MaterialTheme.typography.titleSmall,
                                             color = MaterialTheme.colorScheme.onPrimaryContainer
                                         )
                                         Text(
                                             text = uiState.subjectLoadError
-                                                ?: "Open the Sheet Sync tab to deploy the Android JSON API handler or check sheet sharing.",
+                                                ?: "Check your internet connection and retry syncing with your Google Sheet.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        Button(
+                                            onClick = onRefreshSubjects,
+                                            contentPadding = PaddingValues(vertical = 10.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("retry_subjects_button")
                                         ) {
-                                            Button(
-                                                onClick = onOpenSheetSync,
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .testTag("open_sheet_sync_button")
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Outlined.Tune,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text("Sheet Sync Setup")
-                                            }
-                                            OutlinedButton(
-                                                onClick = onRefreshSubjects,
-                                                modifier = Modifier.weight(1f)
-                                            ) {
-                                                Text("Retry Sync")
-                                            }
+                                            Icon(
+                                                imageVector = Icons.Filled.Refresh,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Retry")
                                         }
                                     }
                                 }
@@ -294,7 +301,7 @@ fun StartQuizScreen(
                 }
             }
 
-            // Quiz Format Highlight Pills
+            // Compact Quiz Format Highlight Row
             item(key = "quiz_rules") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -302,17 +309,17 @@ fun StartQuizScreen(
                 ) {
                     RuleFeaturePill(
                         icon = Icons.Outlined.Quiz,
-                        label = "25 Questions",
+                        label = "25 Qs",
                         modifier = Modifier.weight(1f)
                     )
                     RuleFeaturePill(
                         icon = Icons.Outlined.Lock,
-                        label = "Locked Picks",
+                        label = "Locked",
                         modifier = Modifier.weight(1f)
                     )
                     RuleFeaturePill(
                         icon = Icons.Outlined.Bolt,
-                        label = "Instant Score",
+                        label = "Instant",
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -323,8 +330,8 @@ fun StartQuizScreen(
                 Button(
                     onClick = onStartQuiz,
                     enabled = uiState.canStartQuiz,
-                    shape = RoundedCornerShape(18.dp),
-                    contentPadding = PaddingValues(vertical = 18.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(vertical = 14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary
@@ -336,21 +343,21 @@ fun StartQuizScreen(
                     Icon(
                         imageVector = Icons.Filled.RocketLaunch,
                         contentDescription = null,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(20.dp)
                     )
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = stringResource(R.string.action_start_quiz),
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
                     )
                 }
             }
 
-            // Recent Results Snapshot from Google Sheet
+            // Compact Recent Results Snapshot from Google Sheet
             if (uiState.sheetResults.isNotEmpty()) {
                 item(key = "recent_results_section") {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -358,7 +365,8 @@ fun StartQuizScreen(
                         ) {
                             Text(
                                 text = "Latest Sheet Scores",
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onBackground
                             )
                             Surface(
@@ -371,18 +379,16 @@ fun StartQuizScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                                     fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                 )
                             }
                         }
-                        uiState.sheetResults.take(3).forEach { record ->
+                        uiState.sheetResults.take(2).forEach { record ->
                             RecentAttemptCard(record = record)
                         }
                     }
                 }
             }
-
-            item { Spacer(modifier = Modifier.height(16.dp)) }
         }
     }
 }
@@ -391,13 +397,13 @@ fun StartQuizScreen(
 private fun ModQuestHeroBanner(
     connectionSource: ConnectionSource,
     resultsCount: Int,
-    onOpenSheetSync: () -> Unit,
+    onRefreshSync: () -> Unit,
     onOpenLeaderboard: () -> Unit
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.extraLarge,
-        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
+        shape = MaterialTheme.shapes.large,
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primary)
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
@@ -424,26 +430,41 @@ private fun ModQuestHeroBanner(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = Color.White.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
                         Text(
-                            text = stringResource(R.string.badge_cbse),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFD8F7EA),
+                            text = stringResource(R.string.app_name),
+                            style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color.White.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f))
+                        ) {
+                            Text(
+                                text = stringResource(R.string.badge_cbse),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFD8F7EA),
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
                     }
 
                     val dotColor = when (connectionSource) {
@@ -453,66 +474,71 @@ private fun ModQuestHeroBanner(
                         ConnectionSource.DISCONNECTED -> Color(0xFFFF8A96)
                     }
                     Surface(
-                        onClick = onOpenSheetSync,
+                        onClick = onRefreshSync,
                         shape = RoundedCornerShape(50),
                         color = Color.White.copy(alpha = 0.16f),
                         modifier = Modifier.testTag("connection_status_badge")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(8.dp)
+                                    .size(7.dp)
                                     .clip(CircleShape)
                                     .background(dotColor)
                             )
                             Text(
                                 text = connectionSource.label,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White
+                                color = Color.White,
+                                maxLines = 1
                             )
                         }
                     }
                 }
 
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = stringResource(R.string.app_name),
-                        style = MaterialTheme.typography.displaySmall,
-                        color = Color.White
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
                         text = stringResource(R.string.app_tagline),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = Color(0xFFE0E8FF)
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFE0E8FF),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
-                }
 
-                if (resultsCount > 0) {
-                    Surface(
-                        onClick = onOpenLeaderboard,
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color.White.copy(alpha = 0.16f)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    if (resultsCount > 0) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            onClick = onOpenLeaderboard,
+                            shape = RoundedCornerShape(50),
+                            color = Color.White.copy(alpha = 0.16f)
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.EmojiEvents,
-                                contentDescription = null,
-                                tint = Color(0xFFFFD166),
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "$resultsCount live class scores on Leaderboard",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color.White
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.EmojiEvents,
+                                    contentDescription = null,
+                                    tint = Color(0xFFFFD166),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "$resultsCount scores",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
@@ -531,11 +557,11 @@ private fun SubjectGrid(
         val columns = if (maxWidth >= 520.dp) 3 else 2
         val rows = subjects.chunked(columns)
 
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             rows.forEach { rowSubjects ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     rowSubjects.forEach { subject ->
                         val isSelected = subject == selectedSubject
@@ -581,60 +607,57 @@ private fun SubjectChoiceCard(
 
     Surface(
         modifier = modifier
-            .clip(MaterialTheme.shapes.medium)
+            .heightIn(min = 48.dp)
+            .clip(MaterialTheme.shapes.small)
             .clickable(onClick = onClick)
             .testTag("subject_card_$subject"),
-        shape = MaterialTheme.shapes.medium,
+        shape = MaterialTheme.shapes.small,
         color = bgColor,
-        border = BorderStroke(if (isSelected) 2.dp else 1.dp, borderColor)
+        border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor)
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (isSelected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.surface
+                    ),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (isSelected) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.surface
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = iconForSubject(subject),
-                        contentDescription = null,
-                        tint = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-
-                if (isSelected) {
-                    Icon(
-                        imageVector = Icons.Filled.CheckCircle,
-                        contentDescription = "Selected",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+                Icon(
+                    imageVector = iconForSubject(subject),
+                    contentDescription = null,
+                    tint = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(15.dp)
+                )
             }
 
             Text(
                 text = subject,
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
+
+            if (isSelected) {
+                Icon(
+                    imageVector = Icons.Filled.CheckCircle,
+                    contentDescription = "Selected",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
         }
     }
 }
@@ -651,17 +674,18 @@ private fun RuleFeaturePill(
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.secondary,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(15.dp)
             )
+            Spacer(modifier = Modifier.width(5.dp))
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
@@ -683,24 +707,25 @@ private fun RecentAttemptCard(record: QuizResultRecord) {
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
+        shape = MaterialTheme.shapes.small,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                verticalArrangement = Arrangement.spacedBy(1.dp)
             ) {
                 Text(
                     text = "${record.studentName} • ${record.subject}",
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -708,15 +733,18 @@ private fun RecentAttemptCard(record: QuizResultRecord) {
                     text = record.timestampLabel.ifBlank {
                         if (record.syncedToSheet) "Synced to Results tab" else "Saved locally"
                     },
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(horizontalAlignment = Alignment.End) {
+            Spacer(modifier = Modifier.width(10.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 Text(
                     text = "${record.score}/${record.total} (${record.percentage}%)",
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -728,7 +756,7 @@ private fun RecentAttemptCard(record: QuizResultRecord) {
                         text = record.status.sheetLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = badgeColor,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
             }

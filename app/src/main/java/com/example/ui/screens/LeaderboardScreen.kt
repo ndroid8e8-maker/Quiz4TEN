@@ -73,7 +73,6 @@ fun LeaderboardScreen(
     uiState: ModQuestUiState,
     onSelectSubjectFilter: (String?) -> Unit,
     onRefresh: () -> Unit,
-    onOpenSheetSync: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var mode by remember { mutableStateOf(LeaderboardMode.TOP_SCORERS) }
@@ -273,13 +272,13 @@ fun LeaderboardScreen(
                                     )
                                     Text(
                                         text = uiState.resultsError
-                                            ?: "Complete a quiz or connect your Google Sheet in the Sheet Sync tab to see live rankings.",
+                                            ?: "Complete a quiz or pull down to refresh live rankings from Google Sheets.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         textAlign = TextAlign.Center
                                     )
-                                    Button(onClick = onOpenSheetSync) {
-                                        Text("Open Sheet Sync")
+                                    Button(onClick = onRefresh) {
+                                        Text("Refresh Rankings")
                                     }
                                 }
                             }

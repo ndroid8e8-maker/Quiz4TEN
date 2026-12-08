@@ -118,7 +118,7 @@ class ModQuestApiClient(
 
         Result.failure(
             IllegalStateException(
-                "Could not read subject tabs from Google Sheet ($sheetId). Deploy the JSON API snippet in Code.gs (see Sheet Sync tab) or share the sheet as 'Anyone with the link can view'."
+                "Could not read subject tabs from Google Sheet. Check your internet connection and sheet sharing permissions."
             )
         )
     }
@@ -206,7 +206,7 @@ class ModQuestApiClient(
                 if (looksLikeHtml(body)) {
                     return@use SaveResultResponse(
                         syncedToSheet = false,
-                        message = "Saved on device. Deploy doPost(e) in Code.gs (Sheet Sync tab) to write scores to the Results sheet."
+                        message = "Saved on device. Will auto-sync when the Apps Script JSON write endpoint is active."
                     )
                 }
                 if (response.isSuccessful && body.startsWith("{")) {

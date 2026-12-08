@@ -33,8 +33,7 @@ import kotlin.math.roundToInt
 
 enum class ModQuestTab {
     QUIZ,
-    LEADERBOARD,
-    SHEET_SYNC
+    LEADERBOARD
 }
 
 sealed interface ModQuestStage {
@@ -107,6 +106,7 @@ class ModQuestViewModel(application: Application) : AndroidViewModel(application
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
 
     private var timerJob: Job? = null
+    private var syncJob: Job? = null
 
     val uiState: StateFlow<ModQuestUiState> = combine(
         preferences.configFlow,
@@ -156,50 +156,65 @@ class ModQuestViewModel(application: Application) : AndroidViewModel(application
     )
 
     init {
-        refreshAllFromGoogleSheet(showToast = false)
+        syncSheetInBackground(showToast = false)
     }
 
     override fun onCleared() {
         super.onCleared()
         timerJob?.cancel()
+        syncJob?.cancel()
     }
 
-    fun refreshAllFromGoogleSheet(showToast: Boolean = true) {
-        viewModelScope.launch {
+    /**
+     * Silently syncs Google Sheet data in the background:
+     * 1. Flushes any previously queued offline quiz submissions to the Results sheet.
+     * 2. Fetches fresh subject tabs and live Results rankings.
+     */
+    fun syncSheetInBackground(
+        showToast: Boolean = false,
+        skipPendingTimestampMs: Long? = null
+    ) {
+        if (syncJob?.isActive == true && skipPendingTimestampMs == null) return
+        syncJob?.cancel()
+        syncJob = viewModelScope.launch {
             internalState.update {
                 it.copy(
-                    isLoadingSubjects = true,
+                    isLoadingSubjects = it.subjects.isEmpty(),
                     isLoadingResults = true,
                     subjectLoadError = null,
                     resultsError = null,
                     diagnostic = it.diagnostic.copy(
                         source = ConnectionSource.CONNECTING,
-                        detailMessage = "Connecting to Google Sheet…"
+                        detailMessage = "Syncing with Google Sheet…"
                     )
                 )
             }
 
             val cfg = preferences.getConfig()
+
+            // Background flush for any pending local quiz results
+            flushPendingLocalResults(cfg, skipPendingTimestampMs)
+
             val subjectsRes = apiClient.fetchSubjects(cfg.scriptUrl, cfg.sheetId)
             val resultsRes = apiClient.fetchSheetResults(cfg.scriptUrl, cfg.sheetId)
 
-            val subjects = subjectsRes.getOrNull()?.subjects.orEmpty()
-            val results = resultsRes.getOrNull()?.results.orEmpty()
+            val subjects = subjectsRes.getOrNull()?.subjects ?: internalState.value.subjects
+            val results = resultsRes.getOrNull()?.results ?: internalState.value.sheetResults
 
             val detectedSource = subjectsRes.getOrNull()?.source
                 ?: resultsRes.getOrNull()?.source
-                ?: ConnectionSource.DISCONNECTED
+                ?: if (subjects.isNotEmpty()) internalState.value.diagnostic.source else ConnectionSource.DISCONNECTED
 
             val latency = subjectsRes.getOrNull()?.latencyMs
 
             val detailMsg = when {
                 subjectsRes.isSuccess && resultsRes.isSuccess ->
-                    "Connected (${detectedSource.label}) • ${subjects.size} subject(s) & ${results.size} result row(s) live."
+                    "Synced ${subjects.size} subject(s) & ${results.size} result(s)"
                 subjectsRes.isSuccess ->
-                    "Loaded ${subjects.size} subject(s) via ${detectedSource.label}."
+                    "Synced ${subjects.size} subject(s)"
                 else ->
                     subjectsRes.exceptionOrNull()?.message
-                        ?: "Could not reach Google Sheet. Check Sheet Sync settings."
+                        ?: "Unable to reach Google Sheet right now."
             }
 
             internalState.update { current ->
@@ -208,10 +223,10 @@ class ModQuestViewModel(application: Application) : AndroidViewModel(application
                     subjects = subjects,
                     selectedSubject = keepSelected,
                     isLoadingSubjects = false,
-                    subjectLoadError = subjectsRes.exceptionOrNull()?.message,
+                    subjectLoadError = if (subjects.isEmpty()) subjectsRes.exceptionOrNull()?.message else null,
                     sheetResults = results,
                     isLoadingResults = false,
-                    resultsError = resultsRes.exceptionOrNull()?.message,
+                    resultsError = if (results.isEmpty()) resultsRes.exceptionOrNull()?.message else null,
                     diagnostic = ConnectionDiagnostic(
                         source = detectedSource,
                         subjectsFound = subjects.size,
@@ -224,6 +239,28 @@ class ModQuestViewModel(application: Application) : AndroidViewModel(application
 
             if (showToast) {
                 _snackbarEvents.tryEmit(detailMsg)
+            }
+        }
+    }
+
+    private suspend fun flushPendingLocalResults(
+        cfg: ModQuestConfig,
+        skipTimestampMs: Long? = null
+    ) {
+        val pending = cfg.localResults.filter {
+            !it.syncedToSheet && it.timestampEpochMs != skipTimestampMs
+        }
+        for (item in pending) {
+            val outcome = apiClient.saveStudentResult(
+                scriptUrl = cfg.scriptUrl,
+                studentName = item.studentName,
+                subject = item.subject,
+                score = item.score,
+                total = item.total,
+                durationSeconds = item.durationSeconds
+            )
+            if (outcome.syncedToSheet) {
+                preferences.markResultSynced(item.timestampEpochMs)
             }
         }
     }
@@ -356,11 +393,32 @@ class ModQuestViewModel(application: Application) : AndroidViewModel(application
             val status = PerformanceStatus.fromPercentage(percentage)
             val tierMessage = performanceMessageFor(percentage)
 
+            val now = System.currentTimeMillis()
+            val tsLabel = SimpleDateFormat("M/d/yyyy HH:mm:ss", Locale.US).format(Date(now))
+            val record = QuizResultRecord(
+                timestampEpochMs = now,
+                timestampLabel = tsLabel,
+                studentName = quiz.studentName,
+                subject = quiz.subject,
+                score = score,
+                total = total,
+                percentage = percentage,
+                status = status,
+                durationSeconds = quiz.elapsedSeconds,
+                syncedToSheet = false
+            )
+            preferences.appendResult(record)
+
+            // Show score summary immediately while syncing to Google Sheet in the background
             internalState.update {
                 it.copy(
-                    stage = ModQuestStage.Loading(
-                        headline = "Calculating Results",
-                        detail = "Saving ${quiz.studentName}'s score ($score/$total) to the Results sheet…"
+                    stage = ModQuestStage.ScoreSummary(
+                        record = record,
+                        tierMessage = tierMessage,
+                        saveStatusMessage = "Syncing score to Google Sheet…",
+                        isRetryingSave = true,
+                        questions = quiz.questions,
+                        answers = quiz.answers
                     )
                 )
             }
@@ -375,41 +433,27 @@ class ModQuestViewModel(application: Application) : AndroidViewModel(application
                 durationSeconds = quiz.elapsedSeconds
             )
 
-            val now = System.currentTimeMillis()
-            val tsLabel = SimpleDateFormat("M/d/yyyy HH:mm:ss", Locale.US).format(Date(now))
-            val record = QuizResultRecord(
-                timestampEpochMs = now,
-                timestampLabel = tsLabel,
-                studentName = quiz.studentName,
-                subject = quiz.subject,
-                score = score,
-                total = total,
-                percentage = percentage,
-                status = status,
-                durationSeconds = quiz.elapsedSeconds,
-                syncedToSheet = saveOutcome.syncedToSheet
-            )
-            preferences.appendResult(record)
-
-            internalState.update {
-                it.copy(
-                    stage = ModQuestStage.ScoreSummary(
-                        record = record,
-                        tierMessage = tierMessage,
-                        saveStatusMessage = saveOutcome.message,
-                        questions = quiz.questions,
-                        answers = quiz.answers
-                    )
-                )
+            if (saveOutcome.syncedToSheet) {
+                preferences.markResultSynced(now)
             }
 
-            // Refresh live Results leaderboard in the background if cloud save succeeded
-            if (saveOutcome.syncedToSheet) {
-                val updatedResults = apiClient.fetchSheetResults(cfg.scriptUrl, cfg.sheetId).getOrNull()?.results
-                if (updatedResults != null) {
-                    internalState.update { it.copy(sheetResults = updatedResults) }
+            internalState.update { current ->
+                val summary = current.stage as? ModQuestStage.ScoreSummary
+                if (summary != null && summary.record.timestampEpochMs == now) {
+                    current.copy(
+                        stage = summary.copy(
+                            record = summary.record.copy(syncedToSheet = saveOutcome.syncedToSheet),
+                            saveStatusMessage = saveOutcome.message,
+                            isRetryingSave = false
+                        )
+                    )
+                } else {
+                    current
                 }
             }
+
+            // Refresh live subjects, Results leaderboard, and flush any older pending scores in background
+            syncSheetInBackground(showToast = false, skipPendingTimestampMs = now)
         }
     }
 
@@ -431,14 +475,19 @@ class ModQuestViewModel(application: Application) : AndroidViewModel(application
             if (outcome.syncedToSheet) {
                 preferences.markResultSynced(summary.record.timestampEpochMs)
             }
-            internalState.update {
-                it.copy(
-                    stage = summary.copy(
-                        record = summary.record.copy(syncedToSheet = outcome.syncedToSheet),
+            internalState.update { current ->
+                val latest = current.stage as? ModQuestStage.ScoreSummary ?: return@update current
+                if (latest.record.timestampEpochMs != summary.record.timestampEpochMs) return@update current
+                current.copy(
+                    stage = latest.copy(
+                        record = latest.record.copy(syncedToSheet = outcome.syncedToSheet),
                         saveStatusMessage = outcome.message,
                         isRetryingSave = false
                     )
                 )
+            }
+            if (outcome.syncedToSheet) {
+                syncSheetInBackground(showToast = false)
             }
             _snackbarEvents.tryEmit(outcome.message)
         }
@@ -447,32 +496,6 @@ class ModQuestViewModel(application: Application) : AndroidViewModel(application
     fun returnToStart() {
         timerJob?.cancel()
         internalState.update { it.copy(stage = ModQuestStage.Start) }
-    }
-
-    fun saveConnectionSettings(scriptUrl: String, sheetId: String) {
-        val trimmedUrl = scriptUrl.trim()
-        val trimmedSheet = sheetId.trim()
-        if (!trimmedUrl.startsWith("https://", ignoreCase = true)) {
-            _snackbarEvents.tryEmit("Enter a valid HTTPS Google Apps Script URL.")
-            return
-        }
-        if (trimmedSheet.isBlank()) {
-            _snackbarEvents.tryEmit("Enter a valid Google Sheet ID.")
-            return
-        }
-        viewModelScope.launch {
-            preferences.saveConnectionSettings(trimmedUrl, trimmedSheet)
-            _snackbarEvents.tryEmit("Connection settings saved. Syncing Google Sheet…")
-            refreshAllFromGoogleSheet(showToast = true)
-        }
-    }
-
-    fun resetConnectionSettings() {
-        viewModelScope.launch {
-            preferences.resetDefaults()
-            _snackbarEvents.tryEmit("Restored default MODQuest Google Sheet settings")
-            refreshAllFromGoogleSheet(showToast = true)
-        }
     }
 
     fun emitSnackbar(message: String) {
