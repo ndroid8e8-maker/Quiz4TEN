@@ -54,6 +54,13 @@ data class CreateSheetResponse(
     val message: String
 )
 
+data class UserSheetSyncResponse(
+    val syncedToSheet: Boolean,
+    val usersSheetId: String? = null,
+    val usersSheetUrl: String? = null,
+    val message: String
+)
+
 /**
  * Native Google Sheets + Apps Script API client for MODQuest.
  * Matches the user's exact Google Sheet (`1ahA1PBiUuosij_a8kqrfKNlx8Eci-ACtcUrWyvFaHtE`):
@@ -510,6 +517,89 @@ class ModQuestApiClient(
             SaveResultResponse(
                 syncedToSheet = false,
                 message = "Saved in Firebase (${err.message ?: "Offline"})"
+            )
+        }
+    }
+
+    /**
+     * Upserts a registered user's record (name, mobile number, email, points, quiz count)
+     * into a separate Google Sheet ("MODQuest Registered Users") stored in the same Google Drive
+     * folder as the main quiz spreadsheet via the Apps Script Web App.
+     */
+    suspend fun syncRegisteredUserToSheet(
+        scriptUrl: String,
+        quizSheetId: String,
+        userId: String,
+        displayName: String,
+        mobileNumber: String,
+        email: String,
+        points: Long,
+        totalEarnedPoints: Long,
+        totalSpentPoints: Long,
+        quizzesCompleted: Long,
+        registeredAt: String,
+        updatedAt: String,
+        usersSpreadsheetName: String = "MODQuest Registered Users"
+    ): UserSheetSyncResponse = withContext(Dispatchers.IO) {
+        val parsedUrl = scriptUrl.trim().toHttpUrlOrNull()
+            ?: return@withContext UserSheetSyncResponse(false, message = "Invalid Apps Script URL")
+
+        val payload = JSONObject().apply {
+            put("action", "registerUser")
+            put("usersSpreadsheetName", usersSpreadsheetName)
+            put("quizSheetId", quizSheetId)
+            put("userId", userId)
+            put("displayName", displayName)
+            put("mobileNumber", mobileNumber)
+            put("email", email)
+            put("points", points)
+            put("totalEarnedPoints", totalEarnedPoints)
+            put("totalSpentPoints", totalSpentPoints)
+            put("quizzesCompleted", quizzesCompleted)
+            put("registeredAt", registeredAt)
+            put("updatedAt", updatedAt)
+        }.toString()
+
+        val request = Request.Builder()
+            .url(parsedUrl)
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .header("Accept", "application/json, text/plain, */*")
+            .build()
+
+        runCatching {
+            httpClient.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty().trim()
+                if (looksLikeHtml(body)) {
+                    return@use UserSheetSyncResponse(
+                        syncedToSheet = false,
+                        message = "Saved in Firebase. Deploy the registerUser handler in Apps Script doPost(e) to sync to the Users Google Sheet."
+                    )
+                }
+                if (response.isSuccessful && body.startsWith("{")) {
+                    val obj = JSONObject(body)
+                    val err = obj.optString("error", "")
+                    if (err.isNotBlank()) {
+                        return@use UserSheetSyncResponse(false, message = "Users sheet error: $err")
+                    }
+                    val ok = obj.optBoolean("success", true)
+                    val sheetId = obj.optString("usersSheetId", "").takeIf { it.isNotBlank() }
+                    val sheetUrl = obj.optString("usersSheetUrl", "").takeIf { it.isNotBlank() }
+                    return@use UserSheetSyncResponse(
+                        syncedToSheet = ok,
+                        usersSheetId = sheetId,
+                        usersSheetUrl = sheetUrl,
+                        message = if (ok) "Synced user profile to $usersSpreadsheetName" else "Users sheet did not confirm save"
+                    )
+                }
+                UserSheetSyncResponse(
+                    syncedToSheet = response.isSuccessful,
+                    message = if (response.isSuccessful) "Synced to $usersSpreadsheetName" else "HTTP ${response.code}"
+                )
+            }
+        }.getOrElse { err ->
+            UserSheetSyncResponse(
+                syncedToSheet = false,
+                message = "Users sheet sync pending (${err.message ?: "Offline"})"
             )
         }
     }

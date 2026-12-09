@@ -22,6 +22,8 @@ import com.example.firebase.PointTransaction
 import com.example.firebase.SubmittedQuestion
 import com.example.firebase.UserPointsRepository
 import com.example.firebase.UserProfile
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -364,6 +366,7 @@ class ModQuestViewModel(
             val result = pointsRepository.registerUser(displayName, mobileNumber)
             result.onSuccess {
                 val cleanName = displayName.trim().take(30)
+                val normalizedMobile = UserPointsRepository.normalizeMobileNumber(mobileNumber)
                 preferences.saveStudentName(cleanName)
                 internalState.update {
                     it.copy(
@@ -371,6 +374,21 @@ class ModQuestViewModel(
                         registrationError = null,
                         studentNameInput = cleanName,
                         hasEditedName = false
+                    )
+                }
+                // Immediately record the newly registered user in the separate Users Google Sheet
+                viewModelScope.launch {
+                    val cfg = preferences.getConfig()
+                    syncRegisteredUserToGoogleSheet(
+                        cfg = cfg,
+                        displayName = cleanName,
+                        mobileNumber = normalizedMobile,
+                        points = 0L,
+                        totalEarnedPoints = 0L,
+                        totalSpentPoints = 0L,
+                        quizzesCompleted = 0L,
+                        registeredAtEpochMs = System.currentTimeMillis(),
+                        force = true
                     )
                 }
                 _snackbarEvents.tryEmit("Registration complete! Earn +1 point for every correct answer.")
@@ -417,10 +435,12 @@ class ModQuestViewModel(
 
             val cfg = preferences.getConfig()
 
-            // Background flush for pending local quiz results, custom PDF tabs, and user-added questions
+            // Background flush for pending local quiz results, custom PDF tabs, user-added questions,
+            // and the registered user's record in the separate Users Google Sheet
             flushPendingLocalResults(cfg, skipPendingTimestampMs)
             flushPendingCustomQuizzes(cfg)
             flushPendingSubmittedQuestions(cfg)
+            syncCurrentProfileIfRegistered(cfg)
 
             val subjectsRes = apiClient.fetchSubjects(cfg.scriptUrl, cfg.sheetId)
             val resultsRes = apiClient.fetchSheetResults(cfg.scriptUrl, cfg.sheetId)
@@ -533,6 +553,63 @@ class ModQuestViewModel(
             if (outcome.syncedToSheet) {
                 pointsRepository.markSubmittedQuestionSynced(q.id)
             }
+        }
+    }
+
+    private suspend fun syncCurrentProfileIfRegistered(
+        cfg: ModQuestConfig,
+        force: Boolean = false
+    ) {
+        val profile = (profileStateFlow.value as? ProfileLoadState.Registered)?.profile ?: return
+        syncRegisteredUserToGoogleSheet(
+            cfg = cfg,
+            displayName = profile.displayName,
+            mobileNumber = profile.mobileNumber,
+            points = profile.points,
+            totalEarnedPoints = profile.totalEarnedPoints,
+            totalSpentPoints = profile.totalSpentPoints,
+            quizzesCompleted = profile.quizzesCompleted,
+            registeredAtEpochMs = profile.createdAt?.toDate()?.time ?: System.currentTimeMillis(),
+            force = force
+        )
+    }
+
+    private suspend fun syncRegisteredUserToGoogleSheet(
+        cfg: ModQuestConfig,
+        displayName: String,
+        mobileNumber: String,
+        points: Long,
+        totalEarnedPoints: Long,
+        totalSpentPoints: Long,
+        quizzesCompleted: Long,
+        registeredAtEpochMs: Long,
+        force: Boolean = false
+    ) {
+        if (userId.isBlank() || displayName.isBlank() || mobileNumber.isBlank()) return
+        val email = Firebase.auth.currentUser?.email.orEmpty()
+        val snapshotKey = "$userId|$displayName|$mobileNumber|$email|$points|$totalEarnedPoints|$totalSpentPoints|$quizzesCompleted"
+        if (!force && preferences.getLastSyncedUserSnapshot() == snapshotKey) return
+
+        val formatter = SimpleDateFormat("M/d/yyyy HH:mm:ss", Locale.US)
+        val registeredLabel = formatter.format(Date(registeredAtEpochMs))
+        val updatedLabel = formatter.format(Date())
+
+        val outcome = apiClient.syncRegisteredUserToSheet(
+            scriptUrl = cfg.scriptUrl,
+            quizSheetId = cfg.sheetId,
+            userId = userId,
+            displayName = displayName,
+            mobileNumber = mobileNumber,
+            email = email,
+            points = points,
+            totalEarnedPoints = totalEarnedPoints,
+            totalSpentPoints = totalSpentPoints,
+            quizzesCompleted = quizzesCompleted,
+            registeredAt = registeredLabel,
+            updatedAt = updatedLabel
+        )
+        if (outcome.syncedToSheet) {
+            preferences.saveLastSyncedUserSnapshot(snapshotKey)
         }
     }
 
@@ -687,6 +764,7 @@ class ModQuestViewModel(
                 if (sheetOutcome.syncedToSheet && saved.id.isNotBlank()) {
                     pointsRepository.markSubmittedQuestionSynced(saved.id)
                 }
+                syncCurrentProfileIfRegistered(cfg)
 
                 val statusText = if (sheetOutcome.syncedToSheet) {
                     "Question added to \"$subject\" (-10 pts) & synced to Google Sheet!"

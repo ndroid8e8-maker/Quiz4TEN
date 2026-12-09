@@ -39,6 +39,7 @@ class ModQuestPreferences(private val context: Context) {
         private val KEY_RECENT_RESULTS = stringPreferencesKey("modquest_recent_results_json")
         private val KEY_CUSTOM_QUIZZES = stringPreferencesKey("modquest_custom_pdf_quizzes_json")
         private val KEY_SEEN_QUESTIONS = stringPreferencesKey("modquest_seen_questions_json")
+        private val KEY_LAST_SYNCED_USER_SNAPSHOT = stringPreferencesKey("modquest_last_synced_user_snapshot")
     }
 
     val configFlow: Flow<ModQuestConfig> = context.modQuestDataStore.data.map { prefs ->
@@ -56,6 +57,14 @@ class ModQuestPreferences(private val context: Context) {
 
     suspend fun saveStudentName(name: String) {
         context.modQuestDataStore.edit { it[KEY_STUDENT_NAME] = name.trim().take(30) }
+    }
+
+    suspend fun getLastSyncedUserSnapshot(): String {
+        return context.modQuestDataStore.data.first()[KEY_LAST_SYNCED_USER_SNAPSHOT].orEmpty()
+    }
+
+    suspend fun saveLastSyncedUserSnapshot(snapshot: String) {
+        context.modQuestDataStore.edit { it[KEY_LAST_SYNCED_USER_SNAPSHOT] = snapshot }
     }
 
     suspend fun appendResult(record: QuizResultRecord) {
