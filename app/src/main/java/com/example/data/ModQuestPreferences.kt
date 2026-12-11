@@ -20,6 +20,7 @@ private val Context.modQuestDataStore: DataStore<Preferences> by preferencesData
 data class ModQuestConfig(
     val scriptUrl: String = ModQuestPreferences.DEFAULT_SCRIPT_URL,
     val sheetId: String = ModQuestPreferences.DEFAULT_SHEET_ID,
+    val driveFolderId: String = ModQuestPreferences.DEFAULT_DRIVE_FOLDER_ID,
     val savedStudentName: String = "",
     val localResults: List<QuizResultRecord> = emptyList(),
     val customQuizzes: List<CustomPdfQuiz> = emptyList(),
@@ -32,9 +33,11 @@ class ModQuestPreferences(private val context: Context) {
         const val DEFAULT_SCRIPT_URL =
             "https://script.google.com/macros/s/AKfycbxQoH8OrHzSXdNNoy-292dhdQC05JUPWDZijWBpjK3Dma8OOEVFxghANqqdXPyfXMeYMA/exec"
         const val DEFAULT_SHEET_ID = "1ahA1PBiUuosij_a8kqrfKNlx8Eci-ACtcUrWyvFaHtE"
+        const val DEFAULT_DRIVE_FOLDER_ID = "1TH7YstyaGoRj0ZqabRf_cGXsqvAGgBNb"
 
         private val KEY_SCRIPT_URL = stringPreferencesKey("modquest_script_url")
         private val KEY_SHEET_ID = stringPreferencesKey("modquest_sheet_id")
+        private val KEY_DRIVE_FOLDER_ID = stringPreferencesKey("modquest_drive_folder_id")
         private val KEY_STUDENT_NAME = stringPreferencesKey("modquest_student_name")
         private val KEY_RECENT_RESULTS = stringPreferencesKey("modquest_recent_results_json")
         private val KEY_CUSTOM_QUIZZES = stringPreferencesKey("modquest_custom_pdf_quizzes_json")
@@ -46,6 +49,7 @@ class ModQuestPreferences(private val context: Context) {
         ModQuestConfig(
             scriptUrl = prefs[KEY_SCRIPT_URL]?.takeIf { it.isNotBlank() } ?: DEFAULT_SCRIPT_URL,
             sheetId = prefs[KEY_SHEET_ID]?.takeIf { it.isNotBlank() } ?: DEFAULT_SHEET_ID,
+            driveFolderId = prefs[KEY_DRIVE_FOLDER_ID]?.takeIf { it.isNotBlank() } ?: DEFAULT_DRIVE_FOLDER_ID,
             savedStudentName = prefs[KEY_STUDENT_NAME].orEmpty(),
             localResults = decodeResults(prefs[KEY_RECENT_RESULTS].orEmpty()),
             customQuizzes = decodeCustomQuizzes(prefs[KEY_CUSTOM_QUIZZES].orEmpty()),
@@ -120,6 +124,16 @@ class ModQuestPreferences(private val context: Context) {
                 }
             }
             prefs[KEY_CUSTOM_QUIZZES] = encodeCustomQuizzes(updated)
+        }
+    }
+
+    suspend fun clearUserData() {
+        context.modQuestDataStore.edit { prefs ->
+            prefs.remove(KEY_STUDENT_NAME)
+            prefs.remove(KEY_RECENT_RESULTS)
+            prefs.remove(KEY_CUSTOM_QUIZZES)
+            prefs.remove(KEY_SEEN_QUESTIONS)
+            prefs.remove(KEY_LAST_SYNCED_USER_SNAPSHOT)
         }
     }
 

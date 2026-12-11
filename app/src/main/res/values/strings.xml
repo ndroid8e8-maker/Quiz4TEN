@@ -50,4 +50,8 @@
     <string name="add_question_title">Add Quiz Question</string>
     <string name="add_question_subtitle">Spend 10 points to add your own MCQ</string>
     <string name="action_add_question">Add Q</string>
+    <string name="action_delete_account">Delete Account &amp; Data</string>
+    <string name="delete_account_dialog_title">Delete MODQuest Account?</string>
+    <string name="delete_account_dialog_body">This permanently removes your MODQuest profile, registered mobile number, points balance, and submitted questions from your account. This action cannot be undone.</string>
+    <string name="action_confirm_delete">Delete Permanently</string>
 </resources>

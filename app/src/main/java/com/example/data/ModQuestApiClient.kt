@@ -1,5 +1,8 @@
 package com.example.data
 
+import android.content.Context
+import android.net.Uri
+import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -61,26 +64,32 @@ data class UserSheetSyncResponse(
     val message: String
 )
 
+data class DriveFileUploadResponse(
+    val uploaded: Boolean,
+    val fileId: String? = null,
+    val fileUrl: String? = null,
+    val message: String
+)
+
 /**
- * Native Google Sheets + Apps Script API client for MODQuest.
- * Matches the user's exact Google Sheet (`1ahA1PBiUuosij_a8kqrfKNlx8Eci-ACtcUrWyvFaHtE`):
- * - Subject tabs: `IT`, `Science`, `English`, `Social Science`, `Hindi`, etc. (any tab except `Results`)
- * - Question columns (Row 2+, Cols A..G): [ID, Question, Option A, Option B, Option C, Option D, Correct Answer]
- * - Results tab columns: [Timestamp, Student Name, Subject, Score, Total Questions, Percentage, Status/Duration, Answers]
+ * Native Google Drive + Sheets Apps Script API client for MODQuest.
+ * All app data, spreadsheets, and uploaded PDF files are stored and accessed in the user's
+ * Google Drive folder (`1TH7YstyaGoRj0ZqabRf_cGXsqvAGgBNb`).
  */
 class ModQuestApiClient(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .followRedirects(true)
         .followSslRedirects(true)
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .writeTimeout(45, TimeUnit.SECONDS)
         .build()
 ) {
 
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         const val QUIZ_QUESTION_COUNT = 25
+        private const val MAX_DRIVE_PDF_UPLOAD_BYTES = 12 * 1024 * 1024
 
         // Known CBSE Class 10 subject tabs observed in the connected spreadsheet
         private val KNOWN_SUBJECT_CANDIDATES = listOf(
@@ -97,12 +106,13 @@ class ModQuestApiClient(
 
     suspend fun fetchSubjects(
         scriptUrl: String,
-        sheetId: String
+        sheetId: String,
+        driveFolderId: String = ModQuestPreferences.DEFAULT_DRIVE_FOLDER_ID
     ): Result<SubjectsFetchResponse> = withContext(Dispatchers.IO) {
         val startMs = System.currentTimeMillis()
 
-        // 1. Primary: Apps Script JSON API (`?action=subjects`)
-        val appsScriptAttempt = fetchSubjectsFromAppsScript(scriptUrl)
+        // 1. Primary: Apps Script JSON API (`?action=subjects&driveFolderId=...`)
+        val appsScriptAttempt = fetchSubjectsFromAppsScript(scriptUrl, driveFolderId)
         if (!appsScriptAttempt.isNullOrEmpty()) {
             return@withContext Result.success(
                 SubjectsFetchResponse(
@@ -149,10 +159,11 @@ class ModQuestApiClient(
         sheetId: String,
         subject: String,
         previouslySeenKeys: List<String> = emptyList(),
-        targetCount: Int = QUIZ_QUESTION_COUNT
+        targetCount: Int = QUIZ_QUESTION_COUNT,
+        driveFolderId: String = ModQuestPreferences.DEFAULT_DRIVE_FOLDER_ID
     ): Result<QuestionsFetchResponse> = withContext(Dispatchers.IO) {
-        // 1. Try Apps Script JSON API (`?action=questions&subject=...&all=true`)
-        val scriptResult = fetchQuestionsFromAppsScript(scriptUrl, subject)
+        // 1. Try Apps Script JSON API (`?action=questions&subject=...&all=true&driveFolderId=...`)
+        val scriptResult = fetchQuestionsFromAppsScript(scriptUrl, subject, driveFolderId)
         val scriptQuestions = scriptResult?.getOrNull().orEmpty()
 
         // 2. Also fetch full bank from public Google Sheet when Apps Script didn't respond
@@ -278,10 +289,11 @@ class ModQuestApiClient(
 
     suspend fun fetchSheetResults(
         scriptUrl: String,
-        sheetId: String
+        sheetId: String,
+        driveFolderId: String = ModQuestPreferences.DEFAULT_DRIVE_FOLDER_ID
     ): Result<ResultsFetchResponse> = withContext(Dispatchers.IO) {
-        // 1. Primary: Apps Script JSON API (`?action=results`)
-        val scriptResults = fetchResultsFromAppsScript(scriptUrl)
+        // 1. Primary: Apps Script JSON API (`?action=results&driveFolderId=...`)
+        val scriptResults = fetchResultsFromAppsScript(scriptUrl, driveFolderId)
         if (scriptResults != null) {
             return@withContext Result.success(
                 ResultsFetchResponse(scriptResults, ConnectionSource.APPS_SCRIPT_API)
@@ -307,13 +319,15 @@ class ModQuestApiClient(
         subject: String,
         score: Int,
         total: Int,
-        durationSeconds: Int
+        durationSeconds: Int,
+        driveFolderId: String = ModQuestPreferences.DEFAULT_DRIVE_FOLDER_ID
     ): SaveResultResponse = withContext(Dispatchers.IO) {
         val parsedUrl = scriptUrl.trim().toHttpUrlOrNull()
             ?: return@withContext SaveResultResponse(false, "Invalid Apps Script URL")
 
         val payload = JSONObject().apply {
             put("action", "saveResult")
+            put("driveFolderId", driveFolderId)
             put("studentName", studentName)
             put("subject", subject)
             put("score", score)
@@ -370,7 +384,8 @@ class ModQuestApiClient(
         sheetName: String,
         username: String,
         subject: String,
-        questions: List<QuizQuestion>
+        questions: List<QuizQuestion>,
+        driveFolderId: String = ModQuestPreferences.DEFAULT_DRIVE_FOLDER_ID
     ): CreateSheetResponse = withContext(Dispatchers.IO) {
         val parsedUrl = scriptUrl.trim().toHttpUrlOrNull()
             ?: return@withContext CreateSheetResponse(false, sheetName, "Invalid Apps Script URL")
@@ -393,6 +408,7 @@ class ModQuestApiClient(
 
         val payload = JSONObject().apply {
             put("action", "createQuizSheet")
+            put("driveFolderId", driveFolderId)
             put("sheetName", sheetName)
             put("username", username)
             put("subject", subject)
@@ -464,13 +480,15 @@ class ModQuestApiClient(
         optionC: String,
         optionD: String,
         correctAnswer: String,
-        submittedBy: String
+        submittedBy: String,
+        driveFolderId: String = ModQuestPreferences.DEFAULT_DRIVE_FOLDER_ID
     ): SaveResultResponse = withContext(Dispatchers.IO) {
         val parsedUrl = scriptUrl.trim().toHttpUrlOrNull()
             ?: return@withContext SaveResultResponse(false, "Invalid Apps Script URL")
 
         val payload = JSONObject().apply {
             put("action", "addQuestion")
+            put("driveFolderId", driveFolderId)
             put("subject", subject)
             put("question", question)
             put("optionA", optionA)
@@ -539,6 +557,7 @@ class ModQuestApiClient(
         quizzesCompleted: Long,
         registeredAt: String,
         updatedAt: String,
+        driveFolderId: String = ModQuestPreferences.DEFAULT_DRIVE_FOLDER_ID,
         usersSpreadsheetName: String = "MODQuest Registered Users"
     ): UserSheetSyncResponse = withContext(Dispatchers.IO) {
         val parsedUrl = scriptUrl.trim().toHttpUrlOrNull()
@@ -546,6 +565,7 @@ class ModQuestApiClient(
 
         val payload = JSONObject().apply {
             put("action", "registerUser")
+            put("driveFolderId", driveFolderId)
             put("usersSpreadsheetName", usersSpreadsheetName)
             put("quizSheetId", quizSheetId)
             put("userId", userId)
@@ -572,7 +592,7 @@ class ModQuestApiClient(
                 if (looksLikeHtml(body)) {
                     return@use UserSheetSyncResponse(
                         syncedToSheet = false,
-                        message = "Saved in Firebase. Deploy the registerUser handler in Apps Script doPost(e) to sync to the Users Google Sheet."
+                        message = "Saved in Firebase. Deploy the registerUser handler in Apps Script doPost(e) to sync to your Drive folder."
                     )
                 }
                 if (response.isSuccessful && body.startsWith("{")) {
@@ -604,10 +624,155 @@ class ModQuestApiClient(
         }
     }
 
-    private fun fetchSubjectsFromAppsScript(scriptUrl: String): List<String>? {
+    /**
+     * Logs a point earn/spend transaction into the `PointTransactions` tab of
+     * `MODQuest Registered Users` inside the configured Google Drive folder.
+     */
+    suspend fun logPointTransactionToSheet(
+        scriptUrl: String,
+        userId: String,
+        displayName: String,
+        type: String,
+        amount: Long,
+        balanceAfter: Long,
+        description: String,
+        driveFolderId: String = ModQuestPreferences.DEFAULT_DRIVE_FOLDER_ID
+    ): SaveResultResponse = withContext(Dispatchers.IO) {
+        val parsedUrl = scriptUrl.trim().toHttpUrlOrNull()
+            ?: return@withContext SaveResultResponse(false, "Invalid Apps Script URL")
+
+        val payload = JSONObject().apply {
+            put("action", "logPointTransaction")
+            put("driveFolderId", driveFolderId)
+            put("userId", userId)
+            put("displayName", displayName)
+            put("type", type)
+            put("amount", amount)
+            put("balanceAfter", balanceAfter)
+            put("description", description)
+        }.toString()
+
+        val request = Request.Builder()
+            .url(parsedUrl)
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .header("Accept", "application/json, text/plain, */*")
+            .build()
+
+        runCatching {
+            httpClient.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty().trim()
+                if (looksLikeHtml(body)) {
+                    return@use SaveResultResponse(false, "Deploy Apps Script backend to log point transactions to Drive.")
+                }
+                val ok = if (response.isSuccessful && body.startsWith("{")) {
+                    JSONObject(body).optBoolean("success", true)
+                } else {
+                    response.isSuccessful
+                }
+                SaveResultResponse(ok, if (ok) "Logged transaction to Drive" else "HTTP ${response.code}")
+            }
+        }.getOrElse { err ->
+            SaveResultResponse(false, err.message ?: "Offline")
+        }
+    }
+
+    /**
+     * Uploads the user's selected PDF document into the `Uploaded PDFs` subfolder inside
+     * the configured Google Drive folder (`1TH7YstyaGoRj0ZqabRf_cGXsqvAGgBNb`).
+     */
+    suspend fun uploadPdfFileToDrive(
+        context: Context,
+        scriptUrl: String,
+        pdfUri: Uri,
+        fileName: String,
+        username: String,
+        subject: String,
+        sheetName: String,
+        driveFolderId: String = ModQuestPreferences.DEFAULT_DRIVE_FOLDER_ID
+    ): DriveFileUploadResponse = withContext(Dispatchers.IO) {
+        val parsedUrl = scriptUrl.trim().toHttpUrlOrNull()
+            ?: return@withContext DriveFileUploadResponse(false, message = "Invalid Apps Script URL")
+
+        val pdfBytes = runCatching {
+            context.contentResolver.openInputStream(pdfUri)?.use { it.readBytes() }
+        }.getOrNull()
+            ?: return@withContext DriveFileUploadResponse(false, message = "Could not read PDF file for Drive upload")
+
+        if (pdfBytes.isEmpty()) {
+            return@withContext DriveFileUploadResponse(false, message = "PDF file is empty")
+        }
+        if (pdfBytes.size > MAX_DRIVE_PDF_UPLOAD_BYTES) {
+            return@withContext DriveFileUploadResponse(
+                uploaded = false,
+                message = "PDF exceeds 12 MB Drive upload limit; quiz questions were still saved."
+            )
+        }
+
+        val cleanFileName = fileName.trim().ifBlank { "${sheetName}.pdf" }
+        val finalFileName = if (cleanFileName.endsWith(".pdf", ignoreCase = true)) {
+            cleanFileName
+        } else {
+            "$cleanFileName.pdf"
+        }
+
+        val payload = JSONObject().apply {
+            put("action", "uploadPdfFile")
+            put("driveFolderId", driveFolderId)
+            put("fileName", "${sheetName}_$finalFileName")
+            put("mimeType", "application/pdf")
+            put("username", username)
+            put("subject", subject)
+            put("sheetName", sheetName)
+            put("fileBase64", Base64.encodeToString(pdfBytes, Base64.NO_WRAP))
+        }.toString()
+
+        val request = Request.Builder()
+            .url(parsedUrl)
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .header("Accept", "application/json, text/plain, */*")
+            .build()
+
+        runCatching {
+            httpClient.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty().trim()
+                if (looksLikeHtml(body)) {
+                    return@use DriveFileUploadResponse(
+                        uploaded = false,
+                        message = "Deploy the uploadPdfFile handler in Apps Script to archive PDF files in Drive."
+                    )
+                }
+                if (response.isSuccessful && body.startsWith("{")) {
+                    val obj = JSONObject(body)
+                    val err = obj.optString("error", "")
+                    if (err.isNotBlank()) {
+                        return@use DriveFileUploadResponse(false, message = "Drive upload error: $err")
+                    }
+                    val ok = obj.optBoolean("success", true)
+                    return@use DriveFileUploadResponse(
+                        uploaded = ok,
+                        fileId = obj.optString("fileId", "").takeIf { it.isNotBlank() },
+                        fileUrl = obj.optString("fileUrl", "").takeIf { it.isNotBlank() },
+                        message = if (ok) "PDF archived to your Google Drive folder" else "Drive did not confirm upload"
+                    )
+                }
+                DriveFileUploadResponse(
+                    uploaded = response.isSuccessful,
+                    message = if (response.isSuccessful) "PDF archived to Google Drive" else "HTTP ${response.code}"
+                )
+            }
+        }.getOrElse { err ->
+            DriveFileUploadResponse(false, message = "Drive PDF upload skipped (${err.message ?: "Offline"})")
+        }
+    }
+
+    private fun fetchSubjectsFromAppsScript(
+        scriptUrl: String,
+        driveFolderId: String
+    ): List<String>? {
         val base = scriptUrl.trim().toHttpUrlOrNull() ?: return null
         val url = base.newBuilder()
             .addQueryParameter("action", "subjects")
+            .addQueryParameter("driveFolderId", driveFolderId)
             .build()
         val request = Request.Builder()
             .url(url)
@@ -698,13 +863,15 @@ class ModQuestApiClient(
 
     private fun fetchQuestionsFromAppsScript(
         scriptUrl: String,
-        subject: String
+        subject: String,
+        driveFolderId: String
     ): Result<List<QuizQuestion>>? {
         val base = scriptUrl.trim().toHttpUrlOrNull() ?: return null
         val url = base.newBuilder()
             .addQueryParameter("action", "questions")
             .addQueryParameter("subject", subject)
             .addQueryParameter("all", "true")
+            .addQueryParameter("driveFolderId", driveFolderId)
             .addQueryParameter("_ts", System.currentTimeMillis().toString())
             .build()
         val request = Request.Builder()
@@ -803,10 +970,14 @@ class ModQuestApiClient(
         }.getOrNull()
     }
 
-    private fun fetchResultsFromAppsScript(scriptUrl: String): List<QuizResultRecord>? {
+    private fun fetchResultsFromAppsScript(
+        scriptUrl: String,
+        driveFolderId: String
+    ): List<QuizResultRecord>? {
         val base = scriptUrl.trim().toHttpUrlOrNull() ?: return null
         val url = base.newBuilder()
             .addQueryParameter("action", "results")
+            .addQueryParameter("driveFolderId", driveFolderId)
             .build()
         val request = Request.Builder()
             .url(url)

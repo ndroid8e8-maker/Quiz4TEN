@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
 import android.util.Log
@@ -158,6 +159,8 @@ data class ModQuestUiState(
     val pointTransactions: List<PointTransaction> = emptyList(),
     val submittedQuestions: List<SubmittedQuestion> = emptyList(),
     val isWalletOpen: Boolean = false,
+    val isDeletingAccount: Boolean = false,
+    val deleteAccountError: String? = null,
     val isRegistering: Boolean = false,
     val registrationError: String? = null,
     val studentNameInput: String = "",
@@ -196,6 +199,7 @@ class ModQuestViewModel(
     private val pointsRepository: UserPointsRepository
 ) : ViewModel() {
 
+    @SuppressLint("StaticFieldLeak")
     private val context: Context = appContext.applicationContext
     private val preferences = ModQuestPreferences(context)
     private val apiClient = ModQuestApiClient()
@@ -322,6 +326,8 @@ class ModQuestViewModel(
             pointTransactions = transactions,
             submittedQuestions = submittedQuestions,
             isWalletOpen = internal.isWalletOpen,
+            isDeletingAccount = internal.isDeletingAccount,
+            deleteAccountError = internal.deleteAccountError,
             isRegistering = internal.isRegistering,
             registrationError = internal.registrationError,
             studentNameInput = effectiveName,
@@ -404,11 +410,38 @@ class ModQuestViewModel(
     }
 
     fun openWallet() {
-        internalState.update { it.copy(isWalletOpen = true) }
+        internalState.update { it.copy(isWalletOpen = true, deleteAccountError = null) }
     }
 
     fun closeWallet() {
-        internalState.update { it.copy(isWalletOpen = false) }
+        internalState.update { it.copy(isWalletOpen = false, deleteAccountError = null) }
+    }
+
+    fun deleteAccount(onAccountDeleted: () -> Unit) {
+        if (internalState.value.isDeletingAccount) return
+        viewModelScope.launch {
+            internalState.update { it.copy(isDeletingAccount = true, deleteAccountError = null) }
+            val result = pointsRepository.deleteUserAccountData()
+            result.onSuccess {
+                preferences.clearUserData()
+                internalState.update {
+                    it.copy(
+                        isDeletingAccount = false,
+                        isWalletOpen = false,
+                        deleteAccountError = null
+                    )
+                }
+                onAccountDeleted()
+            }.onFailure { err ->
+                internalState.update {
+                    it.copy(
+                        isDeletingAccount = false,
+                        deleteAccountError = err.localizedMessage
+                            ?: "Unable to delete account right now. Check your internet connection and try again."
+                    )
+                }
+            }
+        }
     }
 
     // --- Background Google Sheets Sync ---
@@ -442,8 +475,8 @@ class ModQuestViewModel(
             flushPendingSubmittedQuestions(cfg)
             syncCurrentProfileIfRegistered(cfg)
 
-            val subjectsRes = apiClient.fetchSubjects(cfg.scriptUrl, cfg.sheetId)
-            val resultsRes = apiClient.fetchSheetResults(cfg.scriptUrl, cfg.sheetId)
+            val subjectsRes = apiClient.fetchSubjects(cfg.scriptUrl, cfg.sheetId, cfg.driveFolderId)
+            val resultsRes = apiClient.fetchSheetResults(cfg.scriptUrl, cfg.sheetId, cfg.driveFolderId)
 
             val subjects = subjectsRes.getOrNull()?.subjects ?: internalState.value.subjects
             val results = resultsRes.getOrNull()?.results ?: internalState.value.sheetResults
@@ -508,7 +541,8 @@ class ModQuestViewModel(
                 subject = item.subject,
                 score = item.score,
                 total = item.total,
-                durationSeconds = item.durationSeconds
+                durationSeconds = item.durationSeconds,
+                driveFolderId = cfg.driveFolderId
             )
             if (outcome.syncedToSheet) {
                 preferences.markResultSynced(item.timestampEpochMs)
@@ -524,7 +558,8 @@ class ModQuestViewModel(
                 sheetName = quiz.sheetName,
                 username = quiz.username,
                 subject = quiz.subject,
-                questions = quiz.questions
+                questions = quiz.questions,
+                driveFolderId = cfg.driveFolderId
             )
             if (outcome.syncedToSheet) {
                 preferences.markCustomQuizSynced(quiz.sheetName)
@@ -548,7 +583,8 @@ class ModQuestViewModel(
                 optionC = q.optionC,
                 optionD = q.optionD,
                 correctAnswer = q.correctAnswer,
-                submittedBy = submitter
+                submittedBy = submitter,
+                driveFolderId = cfg.driveFolderId
             )
             if (outcome.syncedToSheet) {
                 pointsRepository.markSubmittedQuestionSynced(q.id)
@@ -606,7 +642,8 @@ class ModQuestViewModel(
             totalSpentPoints = totalSpentPoints,
             quizzesCompleted = quizzesCompleted,
             registeredAt = registeredLabel,
-            updatedAt = updatedLabel
+            updatedAt = updatedLabel,
+            driveFolderId = cfg.driveFolderId
         )
         if (outcome.syncedToSheet) {
             preferences.saveLastSyncedUserSnapshot(snapshotKey)
@@ -759,11 +796,23 @@ class ModQuestViewModel(
                     optionC = saved.optionC,
                     optionD = saved.optionD,
                     correctAnswer = saved.correctAnswer,
-                    submittedBy = submitter
+                    submittedBy = submitter,
+                    driveFolderId = cfg.driveFolderId
                 )
                 if (sheetOutcome.syncedToSheet && saved.id.isNotBlank()) {
                     pointsRepository.markSubmittedQuestionSynced(saved.id)
                 }
+                val updatedBalance = (balance - UserPointsRepository.COST_ADD_QUESTION).coerceAtLeast(0L)
+                apiClient.logPointTransactionToSheet(
+                    scriptUrl = cfg.scriptUrl,
+                    userId = userId,
+                    displayName = submitter,
+                    type = "SPEND_ADD_QUESTION",
+                    amount = -UserPointsRepository.COST_ADD_QUESTION,
+                    balanceAfter = updatedBalance,
+                    description = "Added question to ${saved.subject}",
+                    driveFolderId = cfg.driveFolderId
+                )
                 syncCurrentProfileIfRegistered(cfg)
 
                 val statusText = if (sheetOutcome.syncedToSheet) {
@@ -966,15 +1015,47 @@ class ModQuestViewModel(
                 }
 
                 val cfg = preferences.getConfig()
+                val newBalance = spendResult.getOrDefault((currentPoints - UserPointsRepository.COST_PDF_UPLOAD).coerceAtLeast(0L))
                 val sheetOutcome = apiClient.createQuizSheet(
                     scriptUrl = cfg.scriptUrl,
                     sheetName = targetSheetName,
                     username = username,
                     subject = subject,
-                    questions = generated
+                    questions = generated,
+                    driveFolderId = cfg.driveFolderId
                 )
 
                 val finalSheetName = sheetOutcome.sheetName.ifBlank { targetSheetName }
+
+                // Archive the actual uploaded PDF file inside the user's Google Drive folder
+                internalState.update { current ->
+                    current.copy(
+                        pdfQuizState = current.pdfQuizState.copy(
+                            progressMessage = "Saving PDF file to your Google Drive folder…"
+                        )
+                    )
+                }
+                val pdfUploadOutcome = apiClient.uploadPdfFileToDrive(
+                    context = context,
+                    scriptUrl = cfg.scriptUrl,
+                    pdfUri = uri,
+                    fileName = pdfState.selectedPdfName,
+                    username = username,
+                    subject = subject,
+                    sheetName = finalSheetName,
+                    driveFolderId = cfg.driveFolderId
+                )
+                apiClient.logPointTransactionToSheet(
+                    scriptUrl = cfg.scriptUrl,
+                    userId = userId,
+                    displayName = uiState.value.userProfile?.displayName?.ifBlank { username } ?: username,
+                    type = "SPEND_PDF_UPLOAD",
+                    amount = -UserPointsRepository.COST_PDF_UPLOAD,
+                    balanceAfter = newBalance,
+                    description = "Uploaded PDF Quiz: $finalSheetName",
+                    driveFolderId = cfg.driveFolderId
+                )
+
                 val customQuiz = CustomPdfQuiz(
                     sheetName = finalSheetName,
                     username = username,
@@ -985,6 +1066,14 @@ class ModQuestViewModel(
                 )
                 preferences.saveCustomQuiz(customQuiz)
 
+                val combinedStatus = buildString {
+                    append(sheetOutcome.message)
+                    if (pdfUploadOutcome.uploaded) {
+                        append(" • PDF saved to Drive")
+                    }
+                    append(" (-100 pts)")
+                }
+
                 internalState.update { current ->
                     current.copy(
                         selectedSubject = finalSheetName,
@@ -994,7 +1083,7 @@ class ModQuestViewModel(
                             generatedSheetName = finalSheetName,
                             generatedQuestions = generated,
                             sheetSyncSucceeded = sheetOutcome.syncedToSheet,
-                            sheetStatusMessage = "${sheetOutcome.message} (-100 pts)"
+                            sheetStatusMessage = combinedStatus
                         )
                     )
                 }
@@ -1085,7 +1174,8 @@ class ModQuestViewModel(
                 scriptUrl = cfg.scriptUrl,
                 sheetId = cfg.sheetId,
                 subject = subject,
-                previouslySeenKeys = seenKeys
+                previouslySeenKeys = seenKeys,
+                driveFolderId = cfg.driveFolderId
             )
 
             if (remoteResult.isSuccess) {
@@ -1272,13 +1362,26 @@ class ModQuestViewModel(
             }
 
             val cfg = preferences.getConfig()
+            earnResult.onSuccess { newBal ->
+                apiClient.logPointTransactionToSheet(
+                    scriptUrl = cfg.scriptUrl,
+                    userId = userId,
+                    displayName = quiz.studentName,
+                    type = "EARN_QUIZ",
+                    amount = score.toLong(),
+                    balanceAfter = newBal,
+                    description = "${quiz.subject} Quiz ($score/$total correct)",
+                    driveFolderId = cfg.driveFolderId
+                )
+            }
             val saveOutcome = apiClient.saveStudentResult(
                 scriptUrl = cfg.scriptUrl,
                 studentName = quiz.studentName,
                 subject = quiz.subject,
                 score = score,
                 total = total,
-                durationSeconds = quiz.elapsedSeconds
+                durationSeconds = quiz.elapsedSeconds,
+                driveFolderId = cfg.driveFolderId
             )
 
             if (saveOutcome.syncedToSheet) {
@@ -1318,7 +1421,8 @@ class ModQuestViewModel(
                 subject = summary.record.subject,
                 score = summary.record.score,
                 total = summary.record.total,
-                durationSeconds = summary.record.durationSeconds
+                durationSeconds = summary.record.durationSeconds,
+                driveFolderId = cfg.driveFolderId
             )
             if (outcome.syncedToSheet) {
                 preferences.markResultSynced(summary.record.timestampEpochMs)
@@ -1400,6 +1504,8 @@ class ModQuestViewModel(
         val pdfQuizState: PdfQuizUiState = PdfQuizUiState(),
         val addQuestionState: AddQuestionUiState = AddQuestionUiState(),
         val isWalletOpen: Boolean = false,
+        val isDeletingAccount: Boolean = false,
+        val deleteAccountError: String? = null,
         val isRegistering: Boolean = false,
         val registrationError: String? = null
     )

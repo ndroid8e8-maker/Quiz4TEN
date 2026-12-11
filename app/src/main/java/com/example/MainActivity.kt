@@ -487,8 +487,13 @@ private fun ModQuestRegisteredShell(
             PointsWalletModal(
                 profile = profile,
                 transactions = uiState.pointTransactions,
+                isDeletingAccount = uiState.isDeletingAccount,
+                deleteAccountError = uiState.deleteAccountError,
                 onDismiss = viewModel::closeWallet,
-                onSignOut = onSignOut
+                onSignOut = onSignOut,
+                onDeleteAccount = {
+                    viewModel.deleteAccount(onAccountDeleted = onSignOut)
+                }
             )
         }
     }

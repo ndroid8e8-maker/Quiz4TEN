@@ -488,4 +488,41 @@ class UserPointsRepository(private val db: FirebaseFirestore) {
             Result.failure(e)
         }
     }
+
+    /**
+     * Permanently deletes the signed-in user's MODQuest account data (submitted questions +
+     * profile document containing PII) and attempts to delete the Firebase Auth user record.
+     */
+    suspend fun deleteUserAccountData(): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}"
+        return try {
+            val uid = requireUserId()
+            val userRef = db.collection("users").document(uid)
+            docPath = userRef.path
+
+            // 1. Delete user-submitted questions subcollection documents
+            val questionsSnap = userRef.collection("submittedQuestions").get().await()
+            if (!questionsSnap.isEmpty) {
+                val batch = db.batch()
+                questionsSnap.documents.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+
+            // 2. Delete the private user profile document (displayName, mobileNumber, points)
+            userRef.delete().await()
+
+            // 3. Delete Firebase Auth account if recent login permits; ignore recent-login error
+            //    because all Firestore PII has already been deleted and caller signs the user out.
+            runCatching {
+                auth.currentUser?.delete()?.await()
+            }
+
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
 }
